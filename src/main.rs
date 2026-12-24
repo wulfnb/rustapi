@@ -53,12 +53,10 @@ fn main() {
             gpui_kit::init(cx);
             open_main_window(smoke_test.then_some(seen), cx);
         });
-    if smoke_test {
-        if !drawn.load(Ordering::Relaxed) {
-            eprintln!("RustAPI desktop smoke test failed: the window was never drawn");
-            std::process::exit(1);
-        }
-        println!("RustAPI desktop smoke test passed");
+    // macOS ends the program without coming back here.
+    if smoke_test && !drawn.load(Ordering::Relaxed) {
+        eprintln!("RustAPI desktop smoke test failed: the window was never drawn");
+        std::process::exit(1);
     }
 }
 
@@ -100,10 +98,10 @@ fn open_main_window(smoke: Option<Arc<AtomicBool>>, cx: &mut App) {
             app
         })
     });
-    cx.spawn(async move |cx| {
+    cx.spawn(async move |_| {
         if let Err(error) = opened.await {
-            eprintln!("Could not open the window: {error:#}");
-            cx.update(|cx| cx.quit());
+            eprintln!("Error: could not open the window: {error:#}");
+            std::process::exit(1);
         }
     })
     .detach();
@@ -112,6 +110,7 @@ fn close_after_frames(frames: u8, drawn: Arc<AtomicBool>, window: &mut gpui_kit:
     window.on_next_frame(move |window, _| {
         if frames == 0 {
             drawn.store(true, Ordering::Relaxed);
+            println!("RustAPI desktop smoke test passed");
             window.remove_window();
         } else {
             window.refresh();
