@@ -156,10 +156,7 @@ fn cache_key(config: &OAuthConfig) -> Result<String> {
     let mut config = config.clone();
     config.code.clear();
     config.verifier.clear();
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&config)?)
-    ))
+    Ok(crate::utils::sha256_hex(serde_json::to_vec(&config)?))
 }
 pub fn pkce() -> (String, String) {
     let verifier = format!(
@@ -404,10 +401,7 @@ pub async fn access_token(
 pub fn authorization_binding(config: &OAuthConfig) -> Result<String> {
     let mut config = config.clone();
     config.code.clear();
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&config)?)
-    ))
+    Ok(crate::utils::sha256_hex(serde_json::to_vec(&config)?))
 }
 pub struct Authorization {
     pub url: String,

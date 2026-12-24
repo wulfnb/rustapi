@@ -15,11 +15,11 @@ pub fn render_examples(
                         let mut redacted = request.clone(); redacted.examples = vec![example];
                         request.examples.push(rustapi::secrets::redact_request(&redacted).examples.remove(0));
                     }
-                    Err(error) => { ui.data_mut(|data| data.insert_temp(ui.id().with("example_error"), error.to_string())); }
+                    Err(error) => { ui.data_mut(|data| data.insert_temp(ui.scope_id().with("example_error"), error.to_string())); }
                 }
             }
         }
-        if let Some(error) = ui.data(|data| data.get_temp::<String>(ui.id().with("example_error"))) { ui.colored_label(ui.visuals().error_fg_color, error); }
+        if let Some(error) = ui.data(|data| data.get_temp::<String>(ui.scope_id().with("example_error"))) { ui.colored_label(ui.visuals().error_fg_color, error); }
         let mut removed = None; let mut copy = None;
         for (index, example) in request.examples.iter_mut().enumerate() {
             egui::CollapsingHeader::new(&example.name).id_salt(&example.id).show(ui, |ui| {

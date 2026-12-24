@@ -94,7 +94,7 @@ impl HttpService {
             return Ok(c.clone());
         }
         let mut b = Client::builder()
-            .use_rustls_tls()
+            .tls_backend_rustls()
             .danger_accept_invalid_certs(!s.verify_tls)
             .timeout(Duration::from_millis(s.timeout_ms))
             .redirect(if s.follow_redirects {
@@ -208,7 +208,7 @@ impl HttpService {
         for (name, value) in super::effective_headers(&r)? {
             headers.append(
                 HeaderName::try_from(name.as_str())?,
-                HeaderValue::try_from(value)?,
+                crate::utils::header_value(&value)?,
             );
         }
         let mut b = client.request(

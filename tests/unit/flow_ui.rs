@@ -14,8 +14,8 @@ fn visual_flow_build_edit_save_reload_and_execute() {
     let service = Arc::new(HttpService::for_workspace(root));
     let mut state = FlowEditor::default();
     state.open = true;
-    let mut h = Harness::new(state, |ctx, state| {
-        state.window(ctx, &collections, service.clone(), &BTreeMap::new())
+    let mut h = Harness::new(state, |ui, state| {
+        state.window(ui.ctx(), &collections, service.clone(), &BTreeMap::new())
     });
     h.tool_click("Visual request flows", "Build from a saved collection");
     h.tool_click("Visual request flows", "Flow GUI collection");

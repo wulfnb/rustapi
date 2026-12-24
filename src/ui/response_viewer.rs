@@ -113,7 +113,7 @@ pub fn render_response_viewer(
                     }
 
                     if ui.button("📋 Copy").clicked() {
-                        ui.output_mut(|o| o.copied_text = response.body.clone());
+                        ui.ctx().copy_text(response.body.clone());
                     }
                 });
             });

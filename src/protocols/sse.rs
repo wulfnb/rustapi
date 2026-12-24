@@ -117,7 +117,7 @@ pub(super) async fn run(
         )
         .header("Accept", "text/event-stream");
     for (key, value) in crate::http::effective_headers(&request)? {
-        builder = builder.header(key, value);
+        builder = builder.header(key, crate::utils::header_value(&value)?);
     }
     if !request.body.is_empty() {
         builder = builder.body(request.body.clone());

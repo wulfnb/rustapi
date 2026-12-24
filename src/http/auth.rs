@@ -30,7 +30,7 @@ pub fn jwt(config: &JwtConfig) -> Result<String> {
                 config.key.len() >= minimum,
                 "JWT HMAC key is too short for the selected algorithm"
             );
-            EncodingKey::from_secret(config.key.as_bytes())
+            EncodingKey::from_secret(config.key.as_bytes()).context("Invalid JWT HMAC key")?
         }
         Algorithm::RS256
         | Algorithm::RS384
@@ -114,7 +114,7 @@ pub fn sign_aws(request: &mut Request, config: &AwsConfig, time: SystemTime) -> 
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect::<Vec<_>>();
     for (name, value) in headers {
-        let mut value = header::HeaderValue::from_str(&value)?;
+        let mut value = crate::utils::header_value(&value)?;
         value.set_sensitive(true);
         request
             .headers_mut()
@@ -202,7 +202,7 @@ pub async fn send(
             let mut retry = request
                 .try_clone()
                 .context("Digest request body cannot be replayed")?;
-            let mut header = header::HeaderValue::from_str(&authorization)?;
+            let mut header = crate::utils::header_value(&authorization)?;
             header.set_sensitive(true);
             retry.headers_mut().insert(header::AUTHORIZATION, header);
             drop(response);

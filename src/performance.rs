@@ -303,7 +303,6 @@ pub fn run(
         && profile
             .max_p95_ms
             .is_none_or(|limit| metrics.p95_ms <= u128::from(limit));
-    use sha2::Digest;
     let report = LoadReport {
         version: 1,
         id: format!(
@@ -312,7 +311,7 @@ pub fn run(
             uuid::Uuid::new_v4()
         ),
         profile_id: profile.run.id.clone(),
-        configuration_hash: format!("{:x}", sha2::Sha256::digest(serde_json::to_vec(profile)?)),
+        configuration_hash: crate::utils::sha256_hex(serde_json::to_vec(profile)?),
         started_at,
         elapsed_seconds: elapsed,
         cancelled: cancel.is_cancelled(),

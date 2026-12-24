@@ -423,8 +423,8 @@ fn generate(r: &ApiRequest, language: CodeGenLanguage) -> String {
             fn quoted(v: &str) -> String {
                 format!("{v:?}")
             }
-            let mut p=String::from("// Dependencies: reqwest 0.12 with multipart,rustls-tls; tokio with full\nuse reqwest;\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
-            p.push_str(&format!("    let mut config = reqwest::Client::builder().use_rustls_tls().timeout(std::time::Duration::from_millis({})).danger_accept_invalid_certs({}).redirect({});\n",r.settings.timeout_ms,!r.settings.verify_tls,if r.settings.follow_redirects{"reqwest::redirect::Policy::limited(10)"}else{"reqwest::redirect::Policy::none()"}));
+            let mut p=String::from("// Dependencies: reqwest 0.13 with form,multipart; tokio with full\nuse reqwest;\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
+            p.push_str(&format!("    let mut config = reqwest::Client::builder().tls_backend_rustls().timeout(std::time::Duration::from_millis({})).danger_accept_invalid_certs({}).redirect({});\n",r.settings.timeout_ms,!r.settings.verify_tls,if r.settings.follow_redirects{"reqwest::redirect::Policy::limited(10)"}else{"reqwest::redirect::Policy::none()"}));
             if !r.settings.proxy.is_empty() {
                 p.push_str(&format!(
                     "    config = config.proxy(reqwest::Proxy::all({})?);\n",
@@ -449,10 +449,15 @@ fn generate(r: &ApiRequest, language: CodeGenLanguage) -> String {
             };
             p.push_str(&format!("    let client = config.build()?;\n    let mut request = client.request({}, {});\n",method_call,quoted(&url)));
             for (k, v) in configured {
-                p.push_str(&format!(
-                    "    request = request.header({}, {});\n",
-                    quoted(&k),
+                // reqwest only takes ASCII strings; other text is sent as UTF-8 bytes.
+                let value = if v.is_ascii() {
                     quoted(&v)
+                } else {
+                    format!("{}.as_bytes()", quoted(&v))
+                };
+                p.push_str(&format!(
+                    "    request = request.header({}, {value});\n",
+                    quoted(&k)
                 ));
             }
             match r.body_type {

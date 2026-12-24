@@ -5,8 +5,8 @@
 //! scheme are registered with egui, so "follow system" switches live.
 
 use egui::{
-    epaint::Shadow, vec2, Color32, Context, FontFamily, FontId, Margin, Rounding, Stroke, Style,
-    TextStyle, Theme, ThemePreference,
+    epaint::Shadow, vec2, Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke,
+    Style, TextStyle, Theme, ThemePreference,
 };
 use rustapi::storage::ThemeChoice;
 
@@ -84,9 +84,9 @@ pub const HOVER_LAYER: f32 = 0.08;
 pub const PRESSED_LAYER: f32 = 0.12;
 
 /// Corner radii: small widgets, containers, dialogs.
-pub const RADIUS_SM: f32 = 6.0;
-pub const RADIUS_MD: f32 = 8.0;
-pub const RADIUS_LG: f32 = 12.0;
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS_MD: u8 = 8;
+pub const RADIUS_LG: u8 = 12;
 
 /// `color` at `opacity`, for state layers and tinted containers.
 pub fn layer(color: Color32, opacity: f32) -> Color32 {
@@ -164,8 +164,8 @@ fn style(base: &Style, t: &Tokens, dark: bool) -> Style {
     s.item_spacing = vec2(8.0, 6.0);
     s.button_padding = vec2(10.0, 4.0);
     s.interact_size = vec2(40.0, 26.0);
-    s.menu_margin = Margin::same(6.0);
-    s.window_margin = Margin::same(12.0);
+    s.menu_margin = Margin::same(6);
+    s.window_margin = Margin::same(12);
     s.indent = 16.0;
 
     let (shadow_alpha, popup_alpha) = if dark { (110, 88) } else { (40, 32) };
@@ -175,23 +175,23 @@ fn style(base: &Style, t: &Tokens, dark: bool) -> Style {
     v.panel_fill = t.surface;
     v.window_fill = t.surface_container;
     v.window_stroke = Stroke::new(1.0_f32, t.outline_variant);
-    v.window_rounding = Rounding::same(RADIUS_LG);
-    v.menu_rounding = Rounding::same(RADIUS_MD);
+    v.window_corner_radius = CornerRadius::same(RADIUS_LG);
+    v.menu_corner_radius = CornerRadius::same(RADIUS_MD);
     v.window_shadow = Shadow {
-        offset: vec2(0.0, 8.0),
-        blur: 24.0,
-        spread: 0.0,
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
         color: Color32::from_black_alpha(shadow_alpha),
     };
     v.popup_shadow = Shadow {
-        offset: vec2(0.0, 4.0),
-        blur: 12.0,
-        spread: 0.0,
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
         color: Color32::from_black_alpha(popup_alpha),
     };
     v.extreme_bg_color = t.field;
     v.faint_bg_color = t.surface_container_low;
-    v.code_bg_color = t.surface_container_high;
+    v.code.bg_color = t.surface_container_high;
     v.hyperlink_color = t.primary;
     v.warn_fg_color = t.warning;
     v.error_fg_color = t.error;
@@ -236,7 +236,7 @@ fn style(base: &Style, t: &Tokens, dark: bool) -> Style {
         &mut w.active,
         &mut w.open,
     ] {
-        visuals.rounding = Rounding::same(RADIUS_SM);
+        visuals.corner_radius = CornerRadius::same(RADIUS_SM);
         // Widgets keep their size on hover instead of growing by a pixel.
         visuals.expansion = 0.0;
     }

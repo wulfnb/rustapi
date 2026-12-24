@@ -12,8 +12,7 @@ pub fn effective_headers(request: &ApiRequest) -> Result<Vec<(String, String)>> 
     {
         let name = reqwest::header::HeaderName::try_from(field.key.as_str())
             .context("Invalid header name")?;
-        reqwest::header::HeaderValue::try_from(field.value.as_str())
-            .context("Invalid header value")?;
+        crate::utils::header_value(&field.value).context("Invalid header value")?;
         if request.body_type == BodyType::FormData && name == reqwest::header::CONTENT_TYPE {
             continue;
         }
@@ -36,8 +35,7 @@ pub fn effective_headers(request: &ApiRequest) -> Result<Vec<(String, String)>> 
             .as_str()
             .to_string();
         if !explicit.contains(&name) {
-            reqwest::header::HeaderValue::try_from(value.as_str())
-                .context("Invalid auth header value")?;
+            crate::utils::header_value(&value).context("Invalid auth header value")?;
             headers.insert(0, (name, value));
         }
     }

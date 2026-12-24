@@ -6,7 +6,7 @@ struct BulkDraft {
 }
 pub fn render_bulk_rows(ui: &mut egui::Ui, rows: &mut Vec<KeyValue>) {
     egui::CollapsingHeader::new("Bulk edit JSON").show(ui,|ui| {
-        let id=ui.id().with("bulk_rows_draft");
+        let id=ui.scope_id().with("bulk_rows_draft");
         let mut draft=ui.data(|data|data.get_temp::<BulkDraft>(id)).unwrap_or_else(||BulkDraft{text:serde_json::to_string_pretty(rows).unwrap_or_default(),..Default::default()});
         ui.small("JSON row array preserves order, disabled flags, repeated keys and metadata. Apply replaces this table only after parsing succeeds.");
         ui.add(egui::TextEdit::multiline(&mut draft.text).code_editor().desired_rows(8).desired_width(f32::INFINITY));
@@ -27,7 +27,7 @@ struct PresetEditor {
 }
 pub fn render_header_presets(ui: &mut egui::Ui, rows: &mut Vec<KeyValue>) {
     egui::CollapsingHeader::new("Header presets").show(ui,|ui| {
-        let root=storage::get_app_data_dir();let id=egui::Id::new(("workspace_header_presets",&root));
+        let root=storage::get_app_data_dir();let id=egui::Id::unique(("workspace_header_presets",&root));
         let mut editor=ui.data(|data|data.get_temp::<PresetEditor>(id)).unwrap_or_default();
         if !editor.loaded {match storage::HeaderPresets::load(&root){Ok(value)=>editor.presets=value,Err(error)=>editor.error=error.to_string()} editor.loaded=true;}
         ui.text_edit_singleline(&mut editor.name).on_hover_text("New preset name");

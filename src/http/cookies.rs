@@ -79,7 +79,7 @@ impl reqwest::cookie::CookieStore for CookieJar {
         if text.is_empty() {
             None
         } else {
-            let mut value = HeaderValue::from_str(&text).ok()?;
+            let mut value = crate::utils::header_value(&text).ok()?;
             value.set_sensitive(true);
             Some(value)
         }

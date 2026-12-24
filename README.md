@@ -212,6 +212,8 @@ and choose **Authorize in browser**. Register an `http://127.0.0.1:PORT/callback
 redirect with the provider; configure a fixed port in the redirect field when the
 provider requires one. The callback validates state and expires after two minutes.
 OAuth tokens are kept in memory and refreshed when supported by the provider.
+HTTPS certificates are verified against the operating system trust store, plus any
+custom CA file in the request settings.
 Client certificate settings expect a PEM containing both the certificate and key.
 
 ## Docker desktop
@@ -233,7 +235,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo test --locked --doc
 cargo build --locked --examples
-python -m pip install requests==2.32.5
+python -m pip install requests==2.34.2
 python scripts/codegen-smoke.py target/debug
 python scripts/desktop-smoke.py target/debug/rustapi
 ```

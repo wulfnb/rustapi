@@ -35,8 +35,9 @@ fn specification_editor_import_docs_mock_and_draft_recovery() {
             open: true,
             ..Default::default()
         },
-        |ctx, state| {
-            if let Some(value) = state.window(ctx, &collections, service.clone(), &BTreeMap::new())
+        |ui, state| {
+            if let Some(value) =
+                state.window(ui.ctx(), &collections, service.clone(), &BTreeMap::new())
             {
                 imported = Some(value);
             }
