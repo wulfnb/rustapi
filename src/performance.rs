@@ -229,7 +229,7 @@ pub fn run(
                     }
                     let gate = || {
                         claimed
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
                                 used.checked_add(1).filter(|n| *n <= profile.max_requests)
                             })
                             .is_ok()

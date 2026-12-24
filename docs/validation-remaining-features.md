@@ -42,7 +42,7 @@ zero vulnerability findings does not mean the dependency tree has no advisory wa
 
 ## Desktop and service workflows exercised
 
-Desktop tests use isolated workspace directories, real egui controls and injected
+Desktop tests use isolated workspace directories, real GPUI controls and injected
 file selections at the native-dialog boundary. They cover specification loading,
 lint/import, disk-change overwrite protection, draft recovery, documentation output,
 mock save/load/start/stop, saved profiles/datasets/history, load configuration,

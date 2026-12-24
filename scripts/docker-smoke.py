@@ -35,6 +35,7 @@ try:
     wait_healthy()
     assert docker("exec", name, "id", "-u") == "1000"
     docker("exec", name, "python3", "/usr/local/bin/check-portal.py")
+    docker("exec", name, "python3", "/usr/local/bin/check-screen.py")
     port = int(docker("port", name, "6080/tcp").rsplit(":", 1)[1])
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/vnc.html", timeout=5) as response:
         assert response.status == 200

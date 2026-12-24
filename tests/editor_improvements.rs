@@ -15,7 +15,6 @@ fn custom_http_methods_serialize_and_execute() {
     let custom = HttpMethod::from("PURGE");
     assert_eq!(custom.as_str(), "PURGE");
     assert_eq!(custom.to_string(), "PURGE");
-    assert_ne!(custom.color(), egui::Color32::TRANSPARENT);
 
     // Test JSON serialization & deserialization roundtrip
     let serialized = serde_json::to_string(&custom).unwrap();
