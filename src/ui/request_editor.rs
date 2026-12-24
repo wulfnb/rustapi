@@ -384,8 +384,7 @@ pub fn render_url_bar(
                     let url_edit = egui::TextEdit::singleline(&mut request.url)
                         .hint_text("Enter request URL")
                         .font(egui::TextStyle::Monospace)
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::vec2(6.0, 4.0))
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 4)))
                         .desired_width(url_width);
 
                     let url_response = ui.add(url_edit);

@@ -30,7 +30,7 @@ impl OpenRequestTab {
     }
 
     pub fn title(&self) -> String {
-        let prefix = if self.is_modified { "● " } else { "" };
+        let prefix = if self.is_modified { "• " } else { "" };
         format!("{}{}", prefix, self.request.name)
     }
 }
@@ -171,7 +171,7 @@ mod tests {
     fn tab_titles_track_saved_state() {
         let mut manager = three_tabs();
         manager.active_tab_mut().unwrap().is_modified = true;
-        assert_eq!(manager.active_tab().unwrap().title(), "● third");
+        assert_eq!(manager.active_tab().unwrap().title(), "• third");
         manager.mark_saved();
         assert_eq!(manager.active_tab().unwrap().title(), "third");
     }

@@ -439,3 +439,33 @@ fn oauth_editor_selects_client_auth_and_edits_refresh_options() {
     h.click("Public client (no secret)");
     assert_eq!(h.state.oauth.client_auth, OAuthClientAuth::Public);
 }
+
+#[test]
+fn every_symbol_in_the_ui_source_has_a_bundled_glyph() {
+    let mut sources = vec![std::path::PathBuf::from("src/app.rs")];
+    sources.extend(
+        std::fs::read_dir("src/ui")
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    let mut symbols = std::collections::BTreeSet::new();
+    for source in sources {
+        let text = std::fs::read_to_string(source).unwrap();
+        symbols.extend(
+            text.split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .chars()
+                .filter(|c| !c.is_ascii()),
+        );
+    }
+    assert!(symbols.contains(&'⚡'));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let missing: Vec<_> = symbols
+        .into_iter()
+        .filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), *c)))
+        .collect();
+    assert!(missing.is_empty(), "No bundled glyph for {missing:?}");
+}

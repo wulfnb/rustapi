@@ -1272,7 +1272,7 @@ impl RustApiApp {
                             .hint_text("🔍 Search requests")
                             .desired_width(ui.available_width() - if clear { 30.0 } else { 0.0 }),
                     );
-                    if clear && ui.small_button("✕").on_hover_text("Clear search").clicked() {
+                    if clear && ui.small_button("×").on_hover_text("Clear search").clicked() {
                         self.search.clear();
                     }
                 });
@@ -1409,7 +1409,7 @@ impl RustApiApp {
                         egui::TextEdit::singleline(&mut tab.request.name)
                             .hint_text("Untitled request")
                             .font(egui::TextStyle::Heading)
-                            .frame(egui::Frame::NONE)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                             .desired_width(ui.available_width() - 160.0),
                     )
                     .on_hover_text("Rename request");
