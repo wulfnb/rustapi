@@ -34,12 +34,12 @@ outside these production-source measurements. Stable Rust LLVM instrumentation d
 not measure branch coverage; line/function coverage does not prove every possible
 input, platform-specific backend, or error combination works.
 
-Behavioral egui tests drive pointer/keyboard events and inspect accessibility output.
+Behavioral GPUI tests drive pointer/keyboard events and inspect accessibility output.
 The native Linux test drives real GTK portal dialogs under Xvfb and Openbox, checking
 import persistence, preservation of the input file, export, cancellation, and shutdown.
 Coverage JSON, LCOV, screenshots, and logs are uploaded even when a check fails.
-Windows uses eframe's WGPU renderer with Direct3D rather than requiring an installed
-OpenGL driver. Linux uses Mesa software rendering under Xvfb in CI.
+GPUI draws with Direct3D 11 on Windows, Metal on macOS and Vulkan on Linux, where CI uses
+Mesa's software Vulkan driver under Xvfb.
 
 Tests cover request duplication and serialization, auth encodings and locations,
 environment variables, bounded history, Unicode display, real HTTP methods and request
@@ -60,7 +60,7 @@ For local Linux development on Debian/Ubuntu:
 ```sh
 sudo apt-get update
 xargs -a docker/build-packages.txt sudo apt-get install -y --no-install-recommends
-sudo apt-get install -y xvfb libgl1-mesa-dri
+sudo apt-get install -y xvfb libvulkan1 mesa-vulkan-drivers
 ```
 
 To reproduce the Linux coverage job:
@@ -76,7 +76,7 @@ rustup component add llvm-tools-preview
 cargo install cargo-llvm-cov --version 0.9.1 --locked
 cargo llvm-cov clean --workspace
 cargo llvm-cov --locked --all-targets --no-report
-export LIBGL_ALWAYS_SOFTWARE=1 XDG_CURRENT_DESKTOP=GNOME
+export XDG_CURRENT_DESKTOP=GNOME
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
 export LLVM_PROFILE_FILE="$PWD/target/llvm-cov-target/native-%p-%m.profraw"

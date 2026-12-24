@@ -1,6 +1,7 @@
 dbus-x11
 fonts-dejavu-core
-libgl1-mesa-dri
+libvulkan1
+mesa-vulkan-drivers
 openbox
 python3
 python3-venv

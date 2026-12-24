@@ -71,7 +71,7 @@ COPY docker/supervisord.conf /etc/rustapi/supervisord.conf
 COPY docker/start-desktop.sh docker/healthcheck.py docker/check-portal.py /usr/local/bin/
 RUN chmod 755 /usr/local/bin/start-desktop.sh
 ENV DISPLAY=:99 HOME=/home/rustapi RUSTAPI_DATA_DIR=/data \
-    XDG_RUNTIME_DIR=/tmp/runtime-rustapi LIBGL_ALWAYS_SOFTWARE=1 XDG_CURRENT_DESKTOP=GNOME
+    XDG_RUNTIME_DIR=/tmp/runtime-rustapi XDG_CURRENT_DESKTOP=GNOME
 USER rustapi
 EXPOSE 6080
 VOLUME ["/data"]

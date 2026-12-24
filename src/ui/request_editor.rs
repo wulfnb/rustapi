@@ -1,10 +1,23 @@
-//! Request editor UI component
+//! What will be sent: the URL bar and the request's tabs.
+use super::{
+    auth_editor, autocomplete, examples,
+    kit::*,
+    rows::{header_presets, key_values, RowKind},
+    shell::active_request,
+    theme::colour,
+};
+use crate::models::*;
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        button::{Button, ButtonVariants},
+        Disableable, Sizable,
+    },
+    div,
+    prelude::*,
+    px, AnyElement, FontWeight,
+};
 
-use super::auth_editor::render_auth_editor;
-use crate::models::{ApiRequest, BodyType, HttpMethod, KeyValue};
-use egui::Ui;
-
-/// Request editor tabs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RequestTab {
     #[default]
@@ -18,424 +31,702 @@ pub enum RequestTab {
     Description,
 }
 
-/// Render the request editor
-pub fn render_request_editor(
-    ui: &mut Ui,
-    request: &mut ApiRequest,
-    current_tab: &mut RequestTab,
-    on_save: &mut bool,
-    _has_save_target: bool,
-) {
-    ui.push_id(request.id.clone(), |ui| {
-    // Tabs
-    let enabled = |rows: &[KeyValue]| rows.iter().filter(|r| r.enabled && !r.key.is_empty()).count();
-    let counts = [
-        (RequestTab::Params, "Params", Some(enabled(&request.query_params))),
-        (RequestTab::Headers, "Headers", Some(enabled(&request.headers))),
-        (RequestTab::Body, "Body", None),
-        (RequestTab::Auth, "Auth", None),
-        (RequestTab::Tests, "Tests", Some(request.checks.len())),
-        (RequestTab::Scripts, "Scripts", None),
-        (RequestTab::Settings, "Settings", None),
-        (RequestTab::Description, "Description", None),
-    ];
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_space(8.0);
-        for (tab, label, count) in counts {
-            if super::widgets::tab(ui, *current_tab == tab, label, count).clicked() {
-                *current_tab = tab;
-            }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("💾 Save").clicked() {
-                *on_save = true;
-            }
-        });
-    });
+fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘ {key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
 
-    ui.separator();
-    ui.add_space(8.0);
-
-    // Tab content
-    egui::ScrollArea::vertical().show(ui, |ui| match current_tab {
-        RequestTab::Params => {
-            ui.label("Query parameters");
-            let before_query = serde_json::to_vec(&request.query_params).unwrap_or_default();
-            ui.push_id("query_parameters", |ui| render_key_value_editor(ui, &mut request.query_params));
-            if serde_json::to_vec(&request.query_params).unwrap_or_default() != before_query {
-                crate::http::sync_query_params_to_url(&mut request.url, &request.query_params);
-            }
-            ui.separator();
-            let vars = rustapi::variables::Variables {
-                collection: request.inherited_variables.clone().into_iter().collect(),
-                ..Default::default()
-            };
-            super::autocomplete::render_variable_palette(ui, &vars, &mut request.url);
-            ui.separator();
-            ui.label("Path variables (:name segments)");
-            ui.push_id("path_parameters", |ui| render_key_value_editor(ui, &mut request.path_params));
-        }
-        RequestTab::Headers => {
-            super::render_header_presets(ui,&mut request.headers);
-            render_key_value_editor(ui, &mut request.headers);
-        }
-        RequestTab::Body => {
-            let mut graphql=request.graphql.is_some();
-            if ui.checkbox(&mut graphql,"GraphQL document").changed(){request.graphql=graphql.then(Default::default);if graphql{request.method=HttpMethod::POST;}}
-            if let Some(graphql)=&mut request.graphql {
-                ui.label("Query / mutation");ui.add(egui::TextEdit::multiline(&mut graphql.query).code_editor().desired_rows(10).desired_width(f32::INFINITY));
-                ui.label("Variables JSON");ui.add(egui::TextEdit::multiline(&mut graphql.variables).code_editor().desired_rows(5).desired_width(f32::INFINITY));
-                ui.label("Operation name (required for multiple operations)");ui.text_edit_singleline(&mut graphql.operation_name);
-                ui.horizontal(|ui|{if ui.button("Format GraphQL").clicked(){if let Err(error)=graphql.format(){ui.label(error.to_string());}}
-if ui.button("Use introspection query").clicked(){graphql.query=rustapi::graphql::INTROSPECTION.into();graphql.operation_name="RustAPIIntrospection".into();graphql.variables="{}".into();}});
-                if let Err(error)=graphql.body(){ui.colored_label(ui.visuals().error_fg_color,error.to_string());}
-                egui::CollapsingHeader::new("GraphQL schema / field catalog").show(ui,|ui|{
-                    ui.small("Paste SDL or an introspection response, then inspect its type fields.");
-                    let catalog_id=ui.scope_id().with("graphql_catalog");
-                    if ui.add(egui::TextEdit::multiline(&mut graphql.schema).code_editor().desired_rows(4)).changed(){ui.data_mut(|data|data.remove::<Result<Vec<String>,String>>(catalog_id));}
-                    if ui.button("Inspect schema fields").clicked(){let result=graphql.fields().map_err(|error|error.to_string());ui.data_mut(|data|data.insert_temp(catalog_id,result));}
-                    if let Some(result)=ui.data(|data|data.get_temp::<Result<Vec<String>,String>>(catalog_id)){match result{Ok(fields)=>{for field in fields.into_iter().take(200){ui.label(field);}},Err(error)=>{ui.label(error);}}}
+/// Method, URL and the primary action in one field.
+pub fn url_bar(ui: &mut Ui) -> AnyElement {
+    ui.scoped("url", |ui| {
+        let p = ui.palette();
+        let request = active_request();
+        let Some(tab) = ui.app.tab_manager.active_tab() else {
+            return div().into_any_element();
+        };
+        let (method, url) = (tab.request.method.clone(), tab.request.url.clone());
+        let pending = tab.pending.as_ref().map(|(_, cancel)| cancel.clone());
+        let tint = colour(p.method(&method));
+        let mut items: Vec<_> = HttpMethod::all()
+            .iter()
+            .map(|choice| {
+                let set = choice.clone();
+                MenuItem::new(choice.as_str(), move |app, _, _| {
+                    app.edit(|app| {
+                        if let Some(tab) = app.tab_manager.active_tab_mut() {
+                            tab.request.method = set.clone();
+                        }
+                    });
+                })
+                .checked(*choice == method)
+            })
+            .collect();
+        let custom = matches!(method, HttpMethod::Custom(_));
+        items.push(MenuItem::Separator);
+        items.push(
+            MenuItem::new("Custom method", |app, _, _| {
+                app.edit(|app| {
+                    if let Some(tab) = app.tab_manager.active_tab_mut() {
+                        if !matches!(tab.request.method, HttpMethod::Custom(_)) {
+                            tab.request.method = HttpMethod::Custom("CUSTOM".into());
+                        }
+                    }
                 });
-            }else{render_body_editor(ui, request);}
-        }
-        RequestTab::Auth => { render_auth_editor(ui, &mut request.auth); }
-        RequestTab::Tests => {
-            ui.label("All checks must pass. JSON targets use JSON Pointer, e.g. /user/id. JsonSchema Expected is a schema document; an empty target validates the whole JSON response. Schema values are literal JSON, without variable substitution.");
-            let mut remove=None;
-            for (i,c) in request.checks.iter_mut().enumerate() { ui.push_id(i,|ui| {
-                ui.text_edit_singleline(&mut c.name);
-                egui::ComboBox::from_id_salt("kind").selected_text(format!("{:?}",c.kind)).show_ui(ui,|ui|{for k in [crate::models::AssertionKind::Status,crate::models::AssertionKind::Header,crate::models::AssertionKind::Json,crate::models::AssertionKind::BodyContains,crate::models::AssertionKind::MaxTime,crate::models::AssertionKind::JsonSchema,crate::models::AssertionKind::OpenApi]{let label=format!("{k:?}");ui.selectable_value(&mut c.kind,k,label);}});
-                ui.horizontal(|ui|{ui.label("Target");ui.text_edit_singleline(&mut c.target);ui.label("Expected");if matches!(c.kind,crate::models::AssertionKind::JsonSchema|crate::models::AssertionKind::OpenApi){ui.add(egui::TextEdit::multiline(&mut c.expected).code_editor().desired_rows(5));}else{ui.text_edit_singleline(&mut c.expected);}
- if ui.small_button("Remove").clicked(){remove=Some(i);}});
-            }); }
-            if let Some(i)=remove {request.checks.remove(i);}
-            if ui.button("Add assertion").clicked(){request.checks.push(Default::default());}
-            ui.separator();ui.label("Extract JSON values into local variables for later requests");
-            let mut remove=None;for(i,e)in request.extractors.iter_mut().enumerate(){ui.horizontal(|ui|{ui.text_edit_singleline(&mut e.variable);ui.text_edit_singleline(&mut e.pointer);if ui.small_button("Remove").clicked(){remove=Some(i);}});}if let Some(i)=remove{request.extractors.remove(i);}
-            if ui.button("Add extraction").clicked(){request.extractors.push(Default::default());}
-        }
-        RequestTab::Scripts => {
-            ui.label("Synchronous pm.test / pm.expect, response and variable APIs. 250 ms / 16 MiB limit.");
-            ui.label("Pre-request");ui.add(egui::TextEdit::multiline(&mut request.pre_script).code_editor().desired_width(f32::INFINITY));
-            ui.label("Post-response");ui.add(egui::TextEdit::multiline(&mut request.post_script).code_editor().desired_width(f32::INFINITY));
-        }
-        RequestTab::Description => { ui.label("Request description (plain text or Markdown)"); ui.add(egui::TextEdit::multiline(&mut request.description).desired_rows(8).desired_width(f32::INFINITY)); }
-        RequestTab::Settings => {
-            let s=&mut request.settings;
-            ui.horizontal(|ui|{ui.label("Timeout (ms)");ui.add(egui::DragValue::new(&mut s.timeout_ms).range(1..=3_600_000));});
-            ui.checkbox(&mut s.follow_redirects,"Follow redirects");ui.checkbox(&mut s.verify_tls,"Verify TLS certificates");
-            ui.checkbox(&mut s.use_cookies,"Use workspace cookie jar");
-            if !s.verify_tls{ui.colored_label(ui.visuals().warn_fg_color,"TLS verification disabled for this request");}
-            ui.label("Proxy URL (empty uses system configuration)");ui.text_edit_singleline(&mut s.proxy);
-            ui.label("Custom CA PEM file");ui.text_edit_singleline(&mut s.ca_file);
-            ui.label("Client certificate + private key PEM file");ui.text_edit_singleline(&mut s.identity_file);
-            ui.horizontal(|ui|{ui.label("Maximum response bytes");ui.add(egui::DragValue::new(&mut s.max_response_bytes).range(1..=256*1024*1024));});
-        }
-    });
-    });
+            })
+            .checked(custom),
+        );
+        let method_button = ui.menu(
+            Button::new("method")
+                .label(if custom { "Custom" } else { method.as_str() }.to_owned())
+                .accessibility_label(format!("Method: {}", method.as_str()))
+                .ghost()
+                .small()
+                .dropdown_caret(true)
+                .min_w(px(92.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(tint),
+            items,
+        );
+        let custom_name = custom.then(|| {
+            let name = request.and_then(|request| match &mut request.method {
+                HttpMethod::Custom(name) => Some(name),
+                _ => None,
+            });
+            let input = ui.input("Custom method name", "METHOD", name);
+            div().w(px(110.)).flex_none().child(input)
+        });
+        let address = ui
+            .input_then(
+                "Request URL",
+                "https://api.example.com/items",
+                lens!(request, url),
+                |app, _, _| app.send_request(),
+            )
+            .appearance(false)
+            .font_family(
+                gpui_kit::component::ActiveTheme::theme(&**ui.cx)
+                    .mono_font_family
+                    .clone(),
+            );
+        let send = match pending {
+            Some(cancel) => ui
+                .button("Cancel request", move |_, _, _| cancel.cancel())
+                .icon(IconName::Close),
+            None => ui
+                .primary("Send", |app, _, _| app.send_request())
+                .tooltip(format!("Send the request ({})", shortcut("Enter")))
+                .min_w(px(76.))
+                .disabled(url.trim().is_empty()),
+        };
+        row()
+            .mx_3()
+            .my_2()
+            .p_1()
+            .gap_1()
+            .flex_none()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colour(p.line))
+            .bg(colour(p.raised))
+            .child(
+                div()
+                    .flex_none()
+                    .rounded(px(5.))
+                    .bg(tint.opacity(0.14))
+                    .child(method_button),
+            )
+            .children(custom_name)
+            .child(div().flex_1().min_w_0().child(address))
+            .child(send)
+            .into_any_element()
+    })
 }
 
-/// Render key-value editor
-pub fn render_key_value_editor(ui: &mut Ui, items: &mut Vec<KeyValue>) {
-    super::render_bulk_rows(ui, items);
-    let mut to_delete: Option<usize> = None;
-
-    // Header row
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        ui.label(egui::RichText::new("Key").strong());
-        ui.add_space(150.0);
-        ui.label(egui::RichText::new("Value").strong());
+pub fn view(ui: &mut Ui) -> AnyElement {
+    let p = ui.palette();
+    let Some(tab) = ui.app.tab_manager.active_tab() else {
+        return div().into_any_element();
+    };
+    let r = &tab.request;
+    let used = |rows: &[KeyValue]| {
+        rows.iter()
+            .filter(|row| row.enabled && !row.key.is_empty())
+            .count()
+    };
+    let has = |filled: bool| usize::from(filled);
+    let counts = [
+        (
+            RequestTab::Params,
+            "Params",
+            used(&r.query_params) + used(&r.path_params),
+        ),
+        (RequestTab::Headers, "Headers", used(&r.headers)),
+        (RequestTab::Body, "Body", 0),
+        (RequestTab::Auth, "Auth", 0),
+        (
+            RequestTab::Tests,
+            "Tests",
+            r.checks.len() + r.extractors.len(),
+        ),
+        (
+            RequestTab::Scripts,
+            "Scripts",
+            has(!r.pre_script.is_empty()) + has(!r.post_script.is_empty()),
+        ),
+        (RequestTab::Settings, "Settings", 0),
+        (RequestTab::Description, "Description", 0),
+    ];
+    let current = ui.app.request_tab;
+    let tabs = ui.tabs("request-tabs", &counts, current, |app, tab| {
+        app.request_tab = tab;
     });
+    let request = active_request();
+    let content = match current {
+        RequestTab::Params => params(ui, &request),
+        RequestTab::Headers => col()
+            .gap_3()
+            .child(key_values(
+                ui,
+                "headers",
+                RowKind::Headers,
+                lens!(request, headers),
+            ))
+            .child(header_presets(ui, lens!(request, headers)))
+            .into_any_element(),
+        RequestTab::Body => body(ui, &request),
+        RequestTab::Auth => ui.scoped("auth", |ui| {
+            auth_editor::view(ui, lens!(request, auth), true)
+        }),
+        RequestTab::Tests => tests(ui, &request),
+        RequestTab::Scripts => scripts(ui, &request),
+        RequestTab::Settings => settings(ui, &request),
+        RequestTab::Description => ui
+            .area(
+                "Request description",
+                "What this request does, in plain text or Markdown",
+                6,
+                lens!(request, description),
+            )
+            .into_any_element(),
+    };
+    let saved = examples::view(ui);
+    col()
+        .size_full()
+        .child(
+            div()
+                .flex_none()
+                .px_2()
+                .border_b_1()
+                .border_color(colour(p.line))
+                .child(tabs),
+        )
+        .child(div().flex_1().min_h_0().child(scroller(
+            ui.element_id(format!("scroll/{current:?}")),
+            col().p_3().gap_3().child(content).child(saved),
+        )))
+        .into_any_element()
+}
 
-    ui.add_space(4.0);
+fn params(ui: &mut Ui, request: &Lens<ApiRequest>) -> AnyElement {
+    let query = key_values(ui, "query", RowKind::Plain, lens!(request, query_params));
+    let path = key_values(ui, "path", RowKind::Plain, lens!(request, path_params));
+    let palette = ui.section("variables", "Insert a variable into the URL", false, |ui| {
+        let vars = ui
+            .app
+            .tab_manager
+            .active_tab()
+            .map(|tab| {
+                ui.app
+                    .variables_for_request(&ui.app.contextual_request(tab))
+            })
+            .unwrap_or_default();
+        row()
+            .flex_wrap()
+            .gap_1()
+            .children(
+                autocomplete::suggest_variables("", &vars)
+                    .into_iter()
+                    .take(24)
+                    .map(|(name, scope)| {
+                        let text = format!("{{{{{name}}}}}");
+                        let insert = text.clone();
+                        ui.button(&text, move |app, _, _| {
+                            if let Some(tab) = app.tab_manager.active_tab_mut() {
+                                tab.request.url.push_str(&insert);
+                            }
+                        })
+                        .xsmall()
+                        .tooltip(format!("From: {scope}"))
+                    }),
+            )
+            .into_any_element()
+    });
+    col()
+        .gap_3()
+        .child(
+            col()
+                .gap_1()
+                .child(ui.heading("Query parameters"))
+                .child(query),
+        )
+        .child(
+            col()
+                .gap_1()
+                .child(ui.heading("Path variables"))
+                .child(ui.hint("Each key fills a :key segment of the URL."))
+                .child(path),
+        )
+        .child(palette)
+        .into_any_element()
+}
 
-    let t = super::theme::tokens(ui.ctx());
-    for (idx, item) in items.iter_mut().enumerate() {
-        ui.push_id(idx, |ui| {
-            // Row hover state from the previous frame, so the background can
-            // be painted behind the row and the delete icon can light up.
-            let hover_id = ui.scope_id().with("row_hovered");
-            let hovered = ui.data(|d| d.get_temp::<bool>(hover_id).unwrap_or(false));
-            let background = ui.painter().add(egui::Shape::Noop);
-            let row = ui.horizontal(|ui| {
-                ui.checkbox(&mut item.enabled, "");
-
-                let key_edit = egui::TextEdit::singleline(&mut item.key)
-                    .hint_text("Key")
-                    .desired_width(180.0);
-                let key_response = ui.add(key_edit);
-                let suggestions = crate::ui::autocomplete::suggest_headers(&item.key);
-                if !suggestions.is_empty()
-                    && !item.key.is_empty()
-                    && !suggestions.contains(&item.key.as_str())
-                {
-                    key_response.on_hover_ui(|ui| {
-                        ui.label(egui::RichText::new("Header suggestions:").small().strong());
-                        for s in suggestions.iter().take(5) {
-                            ui.monospace(*s);
-                        }
-                    });
-                }
-
-                let value_edit = egui::TextEdit::singleline(&mut item.value)
-                    .hint_text("Value")
-                    .desired_width(ui.available_width() - 40.0);
-                let value_response = ui.add(value_edit);
-                let detected = crate::ui::autocomplete::extract_variables(&item.value);
-                if !detected.is_empty() {
-                    value_response.on_hover_ui(|ui| {
-                        ui.label(
-                            egui::RichText::new("Variables referenced:")
-                                .small()
-                                .strong(),
-                        );
-                        for var_name in &detected {
-                            ui.monospace(format!("{{{{{var_name}}}}}"));
-                        }
-                    });
-                }
-
-                let delete = egui::Button::new(egui::RichText::new("🗑").color(if hovered {
-                    t.error
-                } else {
-                    t.outline
-                }))
-                .frame(false);
-                if ui.add(delete).on_hover_text("Delete row").clicked() {
-                    to_delete = Some(idx);
-                }
-            });
-            let rect = row.response.rect.expand2(egui::vec2(4.0, 2.0));
-            let now_hovered = ui.rect_contains_pointer(rect);
-            if now_hovered {
-                ui.painter().set(
-                    background,
-                    egui::Shape::rect_filled(
-                        rect,
-                        super::theme::RADIUS_SM,
-                        super::theme::layer(t.on_surface, super::theme::HOVER_LAYER),
-                    ),
-                );
-            }
-            if now_hovered != hovered {
-                ui.data_mut(|d| d.insert_temp(hover_id, now_hovered));
-                ui.ctx().request_repaint();
-            }
-            egui::CollapsingHeader::new("Row description").show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut item.description)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+fn body(ui: &mut Ui, request: &Lens<ApiRequest>) -> AnyElement {
+    let Some((graphql, kind)) = request
+        .get(ui.app)
+        .map(|r| (r.graphql.is_some(), r.body_type.clone()))
+    else {
+        return div().into_any_element();
+    };
+    let set_kind = |app: &mut crate::app::RustApiApp, graphql: bool, kind: Option<&BodyType>| {
+        let Some(tab) = app.tab_manager.active_tab_mut() else {
+            return;
+        };
+        if graphql {
+            tab.request.graphql.get_or_insert_with(Default::default);
+            tab.request.method = HttpMethod::POST;
+        } else {
+            tab.request.graphql = None;
+        }
+        if let Some(kind) = kind {
+            tab.request.body_type = kind.clone();
+        }
+    };
+    let mut kinds = row().flex_wrap().gap_1();
+    for choice in BodyType::all() {
+        let on = !graphql && *choice == kind;
+        let button = ui.button(choice.as_str(), move |app, _, _| {
+            set_kind(app, false, Some(choice));
+        });
+        kinds = kinds.child(if on {
+            button.toggled(true).primary()
+        } else {
+            button.ghost()
         });
     }
-
-    // Delete if needed
-    if let Some(idx) = to_delete {
-        items.remove(idx);
-    }
-
-    ui.add_space(8.0);
-
-    if ui.button("➕ Add").clicked() {
-        items.push(KeyValue::new("", ""));
-    }
-}
-
-/// Render body editor
-fn render_body_editor(ui: &mut Ui, request: &mut ApiRequest) {
-    // Body type selector
-    ui.horizontal(|ui| {
-        for body_type in BodyType::all() {
-            if ui
-                .selectable_label(request.body_type == *body_type, body_type.as_str())
-                .clicked()
-            {
-                request.body_type = body_type.clone();
-            }
-        }
+    let button = ui.button("GraphQL", move |app, _, _| set_kind(app, true, None));
+    kinds = kinds.child(if graphql {
+        button.toggled(true).primary()
+    } else {
+        button.ghost()
     });
-
-    ui.add_space(8.0);
-
-    match request.body_type {
-        BodyType::None => {
-            ui.label("This request does not have a body.");
-        }
-        BodyType::Json | BodyType::Text | BodyType::Xml | BodyType::Html => {
-            ui.horizontal(|ui| {
-                if request.body_type == BodyType::Json && ui.button("✨ Format JSON").clicked() {
-                    request.body = crate::http::format_json(&request.body);
-                } else if request.body_type == BodyType::Xml && ui.button("✨ Format XML").clicked()
-                {
-                    request.body = crate::http::format_xml(&request.body);
-                }
-            });
-            let text_edit = egui::TextEdit::multiline(&mut request.body)
-                .code_editor()
-                .desired_width(f32::INFINITY)
-                .desired_rows(10);
-            ui.add(text_edit);
-        }
-        BodyType::FormData | BodyType::UrlEncoded => {
-            render_key_value_editor(ui, &mut request.form_data);
-            if request.body_type == BodyType::FormData {
-                let mut additions = vec![];
-                for (index, f) in request.form_data.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.file, format!("{} is a file", f.key));
-                        if f.file && ui.button("Choose files").clicked() {
-                            if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                                if let Some(first) = paths.first() {
-                                    f.value = first.to_string_lossy().into();
-                                    let extra: Vec<_> = paths
-                                        .into_iter()
-                                        .skip(1)
-                                        .map(|path| {
-                                            let mut part = f.clone();
-                                            part.value = path.to_string_lossy().into();
-                                            part
-                                        })
-                                        .collect();
-                                    additions.push((index, extra));
-                                }
-                            }
-                        }
-                        ui.label("Part MIME type");
-                        ui.text_edit_singleline(&mut f.content_type);
-                    });
-                }
-                for (index, parts) in additions.into_iter().rev() {
-                    request.form_data.splice(index + 1..index + 1, parts);
-                }
-            }
-        }
-        BodyType::Binary => {
-            ui.label("Binary body - select a file to upload.");
-            ui.text_edit_singleline(&mut request.binary_file);
-            if ui.button("📁 Select File").clicked() {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    request.binary_file = path.to_string_lossy().into();
-                }
-            }
-        }
-    }
+    let editor = if graphql {
+        graphql_editor(ui, &request.and_then(|r| r.graphql.as_mut()))
+    } else {
+        plain_body(ui, request, &kind)
+    };
+    col().gap_3().child(kinds).child(editor).into_any_element()
 }
 
-/// Render the URL bar
-pub fn render_url_bar(
-    ui: &mut Ui,
-    request: &mut ApiRequest,
-    is_loading: bool,
-    on_send: &mut bool,
-    on_generate_code: &mut bool,
-) {
-    let t = super::theme::tokens(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        // Method, URL and actions share one outlined field.
-        egui::Frame::NONE
-            .fill(t.surface_container)
-            .stroke(egui::Stroke::new(1.0_f32, t.outline_variant))
-            .corner_radius(super::theme::RADIUS_MD)
-            .inner_margin(egui::Margin::same(4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width() - 12.0);
-                ui.horizontal(|ui| {
-                    // Method selector
-                    egui::ComboBox::from_id_salt("method_selector")
-                        .width(96.0)
-                        .selected_text(
-                            egui::RichText::new(request.method.as_str())
-                                .color(super::theme::readable(ui.ctx(), request.method.color()))
-                                .monospace()
-                                .strong(),
-                        )
-                        .show_ui(ui, |ui| {
-                            for method in HttpMethod::all() {
-                                ui.selectable_value(
-                                    &mut request.method,
-                                    method.clone(),
-                                    egui::RichText::new(method.as_str())
-                                        .color(super::theme::readable(ui.ctx(), method.color())),
-                                );
-                            }
-                            ui.separator();
-                            let is_custom = matches!(request.method, HttpMethod::Custom(_));
-                            if ui.selectable_label(is_custom, "Custom...").clicked() && !is_custom {
-                                request.method = HttpMethod::Custom("CUSTOM".into());
+fn plain_body(ui: &mut Ui, request: &Lens<ApiRequest>, kind: &BodyType) -> AnyElement {
+    let format = |name: &'static str, run: fn(&str) -> String| {
+        move |ui: &Ui| {
+            ui.button(name, move |app, _, _| {
+                if let Some(tab) = app.tab_manager.active_tab_mut() {
+                    tab.request.body = run(&tab.request.body);
+                }
+            })
+        }
+    };
+    match kind {
+        BodyType::None => ui
+            .hint("This request is sent without a body.")
+            .into_any_element(),
+        BodyType::Json | BodyType::Text | BodyType::Xml | BodyType::Html => {
+            let (language, tidy) = match kind {
+                BodyType::Json => (
+                    "json",
+                    Some(format("Format JSON", crate::http::format_json)(ui)),
+                ),
+                BodyType::Xml => (
+                    "xml",
+                    Some(format("Format XML", crate::http::format_xml)(ui)),
+                ),
+                BodyType::Html => ("html", None),
+                _ => ("text", None),
+            };
+            let editor = ui.code("Request body", language, 220., lens!(request, body));
+            col()
+                .gap_2()
+                .child(editor)
+                .children(tidy.map(|button| row().child(button)))
+                .into_any_element()
+        }
+        BodyType::UrlEncoded => key_values(ui, "form", RowKind::Plain, lens!(request, form_data)),
+        BodyType::FormData => {
+            let table = key_values(ui, "form", RowKind::Plain, lens!(request, form_data));
+            let parts = request.get(ui.app).map_or(vec![], |r| r.form_data.clone());
+            let mut files = col().gap_2();
+            for (index, part) in parts.iter().enumerate() {
+                let line = ui.scoped(format!("part/{index}"), |ui| {
+                    let item = lens!(request, form_data).at(index);
+                    let name = if part.key.is_empty() {
+                        "This part"
+                    } else {
+                        &part.key
+                    };
+                    let on = lens!(item, file);
+                    let file =
+                        ui.check_with(&format!("{name} is a file"), part.file, move |app, v| {
+                            if let Some(file) = on.get(app) {
+                                *file = v;
                             }
                         });
-
-                    if let HttpMethod::Custom(ref mut custom_name) = request.method {
-                        ui.add(
-                            egui::TextEdit::singleline(custom_name)
-                                .hint_text("METHOD")
-                                .desired_width(70.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                    }
-
-                    // URL input
-                    let url_width = ui.available_width() - 150.0;
-                    let url_edit = egui::TextEdit::singleline(&mut request.url)
-                        .hint_text("Enter request URL")
-                        .font(egui::TextStyle::Monospace)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 4)))
-                        .desired_width(url_width);
-
-                    let url_response = ui.add(url_edit);
-                    if url_response.changed() {
-                        crate::http::sync_url_to_query_params(
-                            &request.url,
-                            &mut request.query_params,
-                        );
-                    }
-
-                    // Send on Enter
-                    if !is_loading
-                        && url_response.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    {
-                        *on_send = true;
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Send button
-                        let send_btn = if is_loading {
-                            egui::Button::new("⏳ Sending...")
-                        } else {
-                            super::widgets::filled_button(ui.ctx(), "▶ Send")
-                        };
-                        if ui
-                            .add_enabled(!is_loading, send_btn.min_size(egui::vec2(84.0, 28.0)))
-                            .on_hover_text(if cfg!(target_os = "macos") {
-                                "Send (⌘ Enter)"
-                            } else {
-                                "Send (Ctrl+Enter)"
+                    let mime = ui.input("Part MIME type", "MIME type", lens!(item, content_type));
+                    row()
+                        .gap_2()
+                        .child(div().w(px(220.)).child(file))
+                        .children(part.file.then(|| {
+                            ui.button("Choose files", move |app, window, cx| {
+                                super::files::files("Choose files to send").then_all(
+                                    app,
+                                    window,
+                                    cx,
+                                    move |app, paths, _, _| app.attach_files(index, &paths),
+                                );
                             })
-                            .clicked()
-                        {
-                            *on_send = true;
-                        }
-
-                        // Code gen button
-                        if ui
-                            .add(
-                                egui::Button::new("< >")
-                                    .frame(false)
-                                    .min_size(egui::vec2(32.0, 28.0)),
-                            )
-                            .on_hover_text("Generate code")
-                            .clicked()
-                        {
-                            *on_generate_code = true;
-                        }
-                    });
+                        }))
+                        .child(div().w(px(200.)).child(mime))
                 });
-            });
+                files = files.child(line);
+            }
+            col().gap_3().child(table).child(files).into_any_element()
+        }
+        BodyType::Binary => {
+            let path = ui.input(
+                "File to send",
+                "Path of the file to send",
+                lens!(request, binary_file),
+            );
+            row()
+                .gap_2()
+                .child(div().flex_1().child(path))
+                .child(ui.button("Choose file", |app, window, cx| {
+                    super::files::open("Choose the file to send").then(
+                        app,
+                        window,
+                        cx,
+                        |app, path, _, _| {
+                            app.edit(|app| {
+                                if let Some(tab) = app.tab_manager.active_tab_mut() {
+                                    tab.request.binary_file = path.to_string_lossy().into();
+                                }
+                            });
+                        },
+                    );
+                }))
+                .into_any_element()
+        }
+    }
+}
+impl crate::app::RustApiApp {
+    /// Puts the first file in a form part, and each further one in a copy of that part.
+    fn attach_files(&mut self, index: usize, paths: &[std::path::PathBuf]) {
+        self.edit(|app| {
+            let Some(rows) = app
+                .tab_manager
+                .active_tab_mut()
+                .map(|tab| &mut tab.request.form_data)
+                .filter(|rows| index < rows.len())
+            else {
+                return;
+            };
+            let parts: Vec<_> = paths
+                .iter()
+                .map(|path| KeyValue {
+                    value: path.to_string_lossy().into(),
+                    ..rows[index].clone()
+                })
+                .collect();
+            if !parts.is_empty() {
+                rows.splice(index..=index, parts);
+            }
+        });
+    }
+}
+
+fn graphql_editor(ui: &mut Ui, graphql: &Lens<rustapi::graphql::Graphql>) -> AnyElement {
+    let Some(value) = graphql.get(ui.app).cloned() else {
+        return div().into_any_element();
+    };
+    let query = ui.code("Query or mutation", "graphql", 200., lens!(graphql, query));
+    let variables = ui.code("Variables", "json", 90., lens!(graphql, variables));
+    let operation = ui.text_field(
+        "Operation name",
+        "Only needed when the document has several",
+        lens!(graphql, operation_name),
+    );
+    let (tidy, introspect) = (graphql.clone(), graphql.clone());
+    let schema = lens!(graphql, schema);
+    let catalog = ui.section("schema", "Schema fields", false, |ui| {
+        let editor = ui.code("Schema", "graphql", 110., schema);
+        let text = value.schema.clone();
+        let source = value.clone();
+        let result = ui
+            .app
+            .view
+            .catalog
+            .as_ref()
+            .filter(|(of, _)| *of == text)
+            .map(|(_, result)| result.clone());
+        let list = result.map(|result| match result {
+            Ok(fields) => col()
+                .gap_0p5()
+                .children(fields.into_iter().take(200).map(|field| ui.mono(field)))
+                .into_any_element(),
+            Err(error) => ui.error(error).into_any_element(),
+        });
+        col()
+            .gap_2()
+            .child(ui.hint("Paste the schema or an introspection response to list its fields."))
+            .child(editor)
+            .child(
+                row().child(ui.button("List schema fields", move |app, _, _| {
+                    let fields = source.fields().map_err(|error| error.to_string());
+                    app.view.catalog = Some((source.schema.clone(), fields));
+                })),
+            )
+            .children(list)
+            .into_any_element()
     });
+    let problem = value.body().err().map(|error| ui.error(error.to_string()));
+    let (query, variables) = (
+        ui.labelled("Query or mutation", query),
+        ui.labelled("Variables, as JSON", variables),
+    );
+    col()
+        .gap_3()
+        .child(query)
+        .children(problem)
+        .child(
+            row()
+                .gap_2()
+                .child(ui.button("Format GraphQL", move |app, _, _| {
+                    let failed = tidy.get(app).and_then(|g| g.format().err());
+                    if let Some(error) = failed {
+                        app.error = Some(error.to_string());
+                    }
+                }))
+                .child(ui.button("Use introspection query", move |app, _, _| {
+                    if let Some(g) = introspect.get(app) {
+                        g.query = rustapi::graphql::INTROSPECTION.into();
+                        g.operation_name = "RustAPIIntrospection".into();
+                        g.variables = "{}".into();
+                    }
+                })),
+        )
+        .child(variables)
+        .child(operation)
+        .child(catalog)
+        .into_any_element()
+}
+
+fn tests(ui: &mut Ui, request: &Lens<ApiRequest>) -> AnyElement {
+    let (checks, extractors) = request
+        .get(ui.app)
+        .map_or((0, 0), |r| (r.checks.len(), r.extractors.len()));
+    let kinds = options(
+        &[
+            AssertionKind::Status,
+            AssertionKind::Header,
+            AssertionKind::Json,
+            AssertionKind::BodyContains,
+            AssertionKind::MaxTime,
+            AssertionKind::JsonSchema,
+            AssertionKind::OpenApi,
+        ],
+        |kind| {
+            match kind {
+                AssertionKind::Status => "Status is",
+                AssertionKind::Header => "Header is",
+                AssertionKind::Json => "JSON value is",
+                AssertionKind::BodyContains => "Body contains",
+                AssertionKind::MaxTime => "Faster than (ms)",
+                AssertionKind::JsonSchema => "Matches JSON Schema",
+                AssertionKind::OpenApi => "Matches OpenAPI",
+            }
+            .into()
+        },
+    );
+    let mut list = col().gap_2();
+    for index in 0..checks {
+        let card = ui.scoped(format!("check/{index}"), |ui| {
+            let check = lens!(request, checks).at(index);
+            let Some(kind) = check.get(ui.app).map(|check| check.kind.clone()) else {
+                return div().into_any_element();
+            };
+            let name = ui.input("Check name", "Name of this check", lens!(check, name));
+            let select = ui.select("Check", kinds.clone(), lens!(check, kind));
+            let target = match kind {
+                AssertionKind::Header => Some("Header name"),
+                AssertionKind::Json | AssertionKind::JsonSchema => {
+                    Some("JSON Pointer, e.g. /user/id")
+                }
+                AssertionKind::OpenApi => Some("Operation"),
+                _ => None,
+            }
+            .map(|hint| {
+                let input = ui.input("Target", hint, lens!(check, target));
+                div().w(px(220.)).child(input)
+            });
+            let document = matches!(kind, AssertionKind::JsonSchema | AssertionKind::OpenApi);
+            let all = lens!(request, checks);
+            let remove = ui.icon_button(IconName::Close, "Remove check", move |app, _, _| {
+                if let Some(checks) = all.get(app) {
+                    checks.remove(index);
+                }
+            });
+            let line = row().gap_2().child(select).children(target);
+            let line = if document {
+                // A document needs the full width of its own line.
+                let expected = ui.code("Expected", "json", 120., lens!(check, expected));
+                col().gap_2().child(line).child(expected)
+            } else {
+                let expected = ui.input("Expected", "Expected value", lens!(check, expected));
+                line.child(div().flex_1().child(expected))
+            };
+            ui.card()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(div().flex_1().child(name))
+                        .child(remove),
+                )
+                .child(line)
+                .into_any_element()
+        });
+        list = list.child(card);
+    }
+    let mut values = col().gap_1();
+    for index in 0..extractors {
+        let line = ui.scoped(format!("extract/{index}"), |ui| {
+            let item = lens!(request, extractors).at(index);
+            let variable = ui.input("Variable", "Variable name", lens!(item, variable));
+            let pointer = ui.input(
+                "JSON Pointer",
+                "JSON Pointer, e.g. /token",
+                lens!(item, pointer),
+            );
+            let all = lens!(request, extractors);
+            row()
+                .gap_2()
+                .child(div().w(px(220.)).child(variable))
+                .child(div().flex_1().child(pointer))
+                .child(
+                    ui.icon_button(IconName::Close, "Remove extraction", move |app, _, _| {
+                        if let Some(items) = all.get(app) {
+                            items.remove(index);
+                        }
+                    }),
+                )
+        });
+        values = values.child(line);
+    }
+    let (add_check, add_value) = (lens!(request, checks), lens!(request, extractors));
+    col()
+        .gap_4()
+        .child(
+            col()
+                .gap_2()
+                .child(ui.heading("Checks on the response"))
+                .child(ui.hint(
+                    "All of them must pass. For a JSON Schema, an empty target checks the whole response; schema text is used as written, without variables.",
+                ))
+                .child(list)
+                .child(row().child(
+                    ui.button("Add check", move |app, _, _| {
+                        if let Some(checks) = add_check.get(app) {
+                            checks.push(Default::default());
+                        }
+                    })
+                    .icon(IconName::Plus),
+                )),
+        )
+        .child(
+            col()
+                .gap_2()
+                .child(ui.heading("Values to keep"))
+                .child(ui.hint("Saved from the JSON response as local variables for later requests."))
+                .child(values)
+                .child(row().child(
+                    ui.button("Add extraction", move |app, _, _| {
+                        if let Some(items) = add_value.get(app) {
+                            items.push(Default::default());
+                        }
+                    })
+                    .icon(IconName::Plus),
+                )),
+        )
+        .into_any_element()
+}
+
+fn scripts(ui: &mut Ui, request: &Lens<ApiRequest>) -> AnyElement {
+    let before = ui.code(
+        "Pre-request script",
+        "javascript",
+        130.,
+        lens!(request, pre_script),
+    );
+    let after = ui.code(
+        "Post-response script",
+        "javascript",
+        130.,
+        lens!(request, post_script),
+    );
+    col()
+        .gap_3()
+        .child(ui.hint(
+            "Supports pm.test, pm.expect, and the response and variable APIs. A script may run for 250 ms and use 16 MiB.",
+        ))
+        .child(ui.labelled("Before the request", before))
+        .child(ui.labelled("After the response", after))
+        .into_any_element()
+}
+
+fn settings(ui: &mut Ui, request: &Lens<ApiRequest>) -> AnyElement {
+    let s = lens!(request, settings);
+    let timeout = ui.number("Timeout (ms)", 1..=3_600_000, lens!(s, timeout_ms));
+    let limit = ui.number(
+        "Largest response (bytes)",
+        1..=256 * 1024 * 1024,
+        lens!(s, max_response_bytes),
+    );
+    let checks = [
+        ui.check("Follow redirects", lens!(s, follow_redirects)),
+        ui.check("Verify TLS certificates", lens!(s, verify_tls)),
+        ui.check("Use workspace cookies", lens!(s, use_cookies)),
+    ];
+    let proxy = ui.text_field("Proxy URL", "Empty uses the system proxy", lens!(s, proxy));
+    let ca = ui.text_field("CA certificate file", "PEM file", lens!(s, ca_file));
+    let identity = ui.text_field(
+        "Client certificate and key file",
+        "PEM file with both",
+        lens!(s, identity_file),
+    );
+    col()
+        .gap_3()
+        .max_w(px(560.))
+        .child(
+            row()
+                .gap_4()
+                .child(ui.labelled("Timeout (ms)", timeout))
+                .child(ui.labelled("Largest response (bytes)", limit)),
+        )
+        .child(col().gap_2().children(checks))
+        .child(proxy)
+        .child(ca)
+        .child(identity)
+        .into_any_element()
 }

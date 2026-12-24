@@ -13,9 +13,10 @@ another package; the milestone table describes dependencies, not parallel execut
 
 ## Delivery order and scope
 
-Keep Rust/egui, the native workspace format and the shared GUI/CLI execution engine.
+Keep Rust, the native workspace format and the shared GUI/CLI execution engine.
 Improve migration and the daily REST workflow before adding independent services.
-No UI framework rewrite or mandatory account is needed for the first milestones.
+No mandatory account is needed for the first milestones. These were built with egui; the
+interface moved to GPUI in December 2026.
 
 | Milestone | Packages in dependency order | Result / exit gate |
 | --- | --- | --- |

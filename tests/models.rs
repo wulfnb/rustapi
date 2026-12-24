@@ -2,10 +2,9 @@ use rustapi::models::*;
 use rustapi::utils::{format_size, truncate_str};
 
 #[test]
-fn model_labels_colors_and_content_types_cover_the_public_choices() {
+fn model_labels_and_content_types_cover_the_public_choices() {
     for method in HttpMethod::all() {
         assert_eq!(method.to_string(), method.as_str());
-        assert_ne!(method.color(), egui::Color32::TRANSPARENT);
     }
     for kind in [
         BodyType::None,
@@ -23,16 +22,6 @@ fn model_labels_colors_and_content_types_cover_the_public_choices() {
     }
     for location in [ApiKeyLocation::Header, ApiKeyLocation::QueryParam] {
         assert!(!location.as_str().is_empty());
-    }
-    for status in [0, 200, 302, 404, 500] {
-        assert_ne!(
-            ApiResponse {
-                status,
-                ..Default::default()
-            }
-            .status_color(),
-            egui::Color32::TRANSPARENT
-        );
     }
     let entry = HistoryEntry::new(
         ApiRequest {

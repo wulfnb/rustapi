@@ -1,8 +1,16 @@
-use super::tool_dialogs as dialogs;
-#[cfg(test)]
-#[path = "../../tests/unit/platform_ui.rs"]
-mod tests;
-use crate::models::{ApiRequest, Collection};
+//! Optional services you host yourself: a team server, drafting with a local model,
+//! outside secret managers, and the workspace's own limits.
+use super::kit::*;
+use crate::{
+    app::RustApiApp,
+    models::{ApiRequest, Collection},
+    storage,
+};
+use gpui_kit::{
+    component::{button::ButtonVariants, label::Label, spinner::Spinner, Selectable, Sizable},
+    prelude::*,
+    px, AnyElement, ClipboardItem,
+};
 use rustapi::{
     http::{Cancellation, HttpService},
     platform::{
@@ -19,10 +27,13 @@ use std::{
         Arc,
     },
 };
+#[cfg(test)]
+#[path = "../../tests/unit/platform_ui.rs"]
+mod tests;
+
 pub enum PlatformAction {
     Import(Box<Collection>),
     Draft(Box<ApiRequest>),
-    Secrets(BTreeMap<String, String>),
     ExternalSecrets(BTreeMap<String, String>),
     Linked {
         local_id: String,
@@ -45,7 +56,6 @@ enum Item {
     Models(Vec<String>),
 }
 pub struct PlatformTools {
-    pub open: bool,
     endpoint: String,
     token_key: String,
     catalog: Vec<CatalogEntry>,
@@ -61,6 +71,8 @@ pub struct PlatformTools {
     user_name: String,
     user_role: Role,
     policy: Policy,
+    /// Whether `policy` is what the workspace has, so saving cannot undo unseen limits.
+    policy_loaded: bool,
     hosts: String,
     ai_endpoint: String,
     model: String,
@@ -71,7 +83,6 @@ pub struct PlatformTools {
 impl Default for PlatformTools {
     fn default() -> Self {
         Self {
-            open: false,
             endpoint: "http://127.0.0.1:9090".into(),
             token_key: "team_token".into(),
             catalog: vec![],
@@ -87,6 +98,7 @@ impl Default for PlatformTools {
             user_name: "administrator".into(),
             user_role: Role::Admin,
             policy: Policy::default(),
+            policy_loaded: false,
             hosts: String::new(),
             ai_endpoint: "http://127.0.0.1:11434".into(),
             model: String::new(),
@@ -108,112 +120,647 @@ impl PlatformTools {
         }
         self.receiver = None;
     }
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        work: impl FnOnce(Cancellation) -> anyhow::Result<Item> + Send + 'static,
-    ) {
+    fn start(&mut self, work: impl FnOnce(Cancellation) -> anyhow::Result<Item> + Send + 'static) {
+        if self.cancel.is_some() {
+            return;
+        }
         let cancel = Cancellation::default();
         self.cancel = Some(cancel.clone());
+        self.result.clear();
         let (sender, receiver) = mpsc::sync_channel(1);
         self.receiver = Some(receiver);
-        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = work(cancel).map_err(|error| error.to_string());
             let _ = sender.send(result);
-            ctx.request_repaint();
         });
     }
-    pub fn window(
-        &mut self,
-        ctx: &egui::Context,
-        collections: &[Collection],
-        service: Arc<HttpService>,
-        secrets: &BTreeMap<String, String>,
-    ) -> Option<PlatformAction> {
+    /// Takes in a finished operation, and hands over what the app itself has to do with it.
+    pub fn poll(&mut self) -> (bool, Option<PlatformAction>) {
+        let Some(receiver) = &self.receiver else {
+            return (false, None);
+        };
         let mut action = None;
-        if let Some(receiver) = &self.receiver {
-            if let Ok(result) = receiver.try_recv() {
-                self.cancel = None;
-                self.receiver = None;
-                match result {
-                    Ok(Item::Catalog(catalog)) => {
-                        self.catalog = catalog;
-                        self.result = "Catalog refreshed".into();
+        if let Ok(result) = receiver.try_recv() {
+            self.cancel = None;
+            self.receiver = None;
+            match result {
+                Ok(Item::Catalog(catalog)) => {
+                    self.catalog = catalog;
+                    self.result = "Catalog refreshed.".into();
+                }
+                Ok(Item::Models(models)) => {
+                    if self.model.is_empty() {
+                        self.model = models.first().cloned().unwrap_or_default();
                     }
-                    Ok(Item::Models(models)) => self.models = models,
-                    Ok(Item::Action(value)) => {
-                        action = Some(value);
-                        self.result = "Completed".into();
-                    }
-                    Err(error) => self.result = error,
+                    self.models = models;
+                }
+                Ok(Item::Action(value)) => {
+                    action = Some(value);
+                    self.result = "Done.".into();
+                }
+                Err(error) => self.result = error,
+            }
+        }
+        (true, action)
+    }
+    /// Runs `work` with a client for the team server, signed in with `token`.
+    fn with_team(
+        &mut self,
+        token: Option<String>,
+        work: impl FnOnce(collaboration::Client) -> anyhow::Result<Item> + Send + 'static,
+    ) {
+        let (endpoint, root) = (self.endpoint.clone(), storage::get_app_data_dir());
+        self.start(move |_| {
+            let token = token.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "The team token is missing. Unlock the vault under Variables, Secrets."
+                )
+            })?;
+            work(collaboration::Client::for_workspace(
+                &root, &endpoint, &token,
+            )?)
+        });
+    }
+    fn report(&mut self, result: anyhow::Result<String>) {
+        self.result = result.unwrap_or_else(|error| error.to_string());
+    }
+    fn load_policy(&mut self) {
+        self.policy_loaded = true;
+        match Policy::load(&storage::get_app_data_dir()) {
+            Ok(policy) => {
+                self.hosts = policy.allowed_hosts.join("\n");
+                self.policy = policy;
+            }
+            Err(error) => self.report(Err(error)),
+        }
+    }
+    fn save_policy(&mut self, service: &HttpService) {
+        self.policy.allowed_hosts = self
+            .hosts
+            .lines()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(String::from)
+            .collect();
+        let root = storage::get_app_data_dir();
+        let saved = self.policy.validate().and_then(|()| {
+            let path = storage::owned_path(&root, &["workspace-policy.json"])?;
+            rustapi::workspace::atomic_write(&path, &serde_json::to_vec_pretty(&self.policy)?)?;
+            service.reload_policy(&root)
+        });
+        self.report(saved.map(|_| "Limits saved. They apply from the next request.".into()));
+    }
+}
+impl RustApiApp {
+    fn team_token(&self) -> Option<String> {
+        self.execution_secrets()
+            .get(&self.platform_tools.token_key)
+            .cloned()
+    }
+    fn team_collection(&self) -> Option<Collection> {
+        self.collections
+            .iter()
+            .find(|c| c.id == self.platform_tools.selected_local)
+            .cloned()
+    }
+    /// Applies what a finished team, model or secret operation brought back.
+    pub(crate) fn apply_platform(&mut self, action: PlatformAction) {
+        match action {
+            PlatformAction::Import(collection) => {
+                self.import(Ok(rustapi::import::ImportResult {
+                    collection: Some(*collection),
+                    environment: None,
+                    warnings: vec![],
+                    diagnostics: vec![],
+                }));
+            }
+            PlatformAction::Draft(request) => {
+                self.tab_manager.open_tab(*request, None);
+                self.page = super::Page::Requests;
+            }
+            PlatformAction::ExternalSecrets(values) => {
+                self.session_secrets
+                    .retain(|key, _| !key.starts_with("ext/"));
+                self.session_secrets.extend(values);
+            }
+            PlatformAction::Linked {
+                local_id,
+                remote_id,
+                revision,
+            } => {
+                if let Some(mut collection) =
+                    self.collections.iter().find(|c| c.id == local_id).cloned()
+                {
+                    let settings = &mut collection.imported_settings;
+                    settings.insert("team.remote_id".into(), remote_id.into());
+                    settings.insert("team.revision".into(), revision.into());
+                    self.commit_collection(collection);
                 }
             }
         }
-        if !self.open {
-            return action;
-        }
-        let root = crate::storage::get_app_data_dir();
-        let mut open = true;
-        egui::Window::new("Optional self-hosted tools").open(&mut open).collapsible(false).default_size([820.,650.]).vscroll(true).show(ctx,|ui|{
-            ui.label("Local use remains account-free. Server connections and model requests happen only when selected below.");
-            if self.selected_local.is_empty(){if let Some(collection)=collections.first(){self.selected_local=collection.id.clone();}}
-            egui::ComboBox::from_id_salt("platform_collection").selected_text(collections.iter().find(|c|c.id==self.selected_local).map(|c|c.name.as_str()).unwrap_or("Select local collection")).show_ui(ui,|ui|{for collection in collections{ui.selectable_value(&mut self.selected_local,collection.id.clone(),&collection.name);}});
-            egui::CollapsingHeader::new("Team collaboration and API catalog").show(ui,|ui|{
-                ui.label("Team server URL");ui.text_edit_singleline(&mut self.endpoint);ui.label("Unlocked vault key containing your team token");ui.text_edit_singleline(&mut self.token_key);let token=secrets.get(&self.token_key).cloned();
-                ui.horizontal(|ui|{
-                    if ui.add_enabled(self.cancel.is_none(),egui::Button::new("Refresh team catalog")).clicked(){let endpoint=self.endpoint.clone();let root=root.clone();let token=token.clone();self.start(ctx,move |_|Ok(Item::Catalog(collaboration::Client::for_workspace(&root,&endpoint,&token.ok_or_else(||anyhow::anyhow!("Unlock the team token in Local encrypted secrets"))?)?.catalog()?)));}
-                    if ui.add_enabled(self.cancel.is_none(),egui::Button::new("Push selected collection")).clicked(){if let Some(collection)=collections.iter().find(|c|c.id==self.selected_local){let mut collection=collection.clone();let local_id=collection.id.clone();let remote_id=collection.imported_settings.get("team.remote_id").and_then(serde_json::Value::as_str).unwrap_or(&collection.id).to_owned();let revision=collection.imported_settings.get("team.revision").and_then(serde_json::Value::as_str).map(String::from).unwrap_or_else(||"new".into());collection.id=remote_id.clone();let endpoint=self.endpoint.clone();let root=root.clone();let token=token.clone();self.start(ctx,move |_|{let client=collaboration::Client::for_workspace(&root,&endpoint,&token.ok_or_else(||anyhow::anyhow!("Team token is locked/missing"))?)?;let revision=client.push(&collection,&revision)?;Ok(Item::Action(PlatformAction::Linked{local_id,remote_id,revision}))});}}
-                });
-                ui.small("Push redacts literal credential fields and preserves vault references. A conflicting revision must be pulled and reviewed before retrying.");
-                for entry in &self.catalog{if ui.selectable_label(self.selected_remote==entry.id,format!("{} · {} · {} requests · {}",entry.name,entry.version,entry.requests,entry.updated_at)).clicked(){self.selected_remote=entry.id.clone();}}
-                if ui.add_enabled(self.cancel.is_none()&&!self.selected_remote.is_empty(),egui::Button::new("Import remote as local copy")).clicked(){let endpoint=self.endpoint.clone();let id=self.selected_remote.clone();let root=root.clone();let token=token.clone();self.start(ctx,move |_|{let revision=collaboration::Client::for_workspace(&root,&endpoint,&token.ok_or_else(||anyhow::anyhow!("Team token is locked/missing"))?)?.pull(&id)?;let mut collection=revision.collection;collection.id=uuid::Uuid::new_v4().to_string();collection.file_path=None;collection.imported_settings.insert("team.remote_id".into(),id.into());collection.imported_settings.insert("team.revision".into(),revision.revision.into());Ok(Item::Action(PlatformAction::import(collection)))});}
-                if !self.selected_remote.is_empty()&&ui.button("Copy published documentation URL").clicked(){ui.ctx().copy_text(format!("{}/v1/docs/{}",self.endpoint.trim_end_matches('/'),self.selected_remote));}
-            });
-            egui::CollapsingHeader::new("Host a team server").show(ui,|ui|{
-                if let Some(path)=&self.config_path{ui.label(path.display().to_string());}
-                ui.small("Binds to 127.0.0.1. Use a TLS reverse proxy for remote access. User/role changes require a server restart.");
-                ui.add_enabled_ui(self.server.is_none(),|ui|{
-                    ui.horizontal(|ui|{if ui.button("Load server configuration").clicked(){if let Some(path)=dialogs::open(){match rustapi::tools_cli::read(&path,1024*1024).and_then(|text|Ok(serde_json::from_str::<Config>(&text)?)).and_then(|config|{config.validate()?;Ok(config)}){Ok(config)=>{self.config=config;self.config_path=Some(path);},Err(error)=>self.result=error.to_string()}}}
-if ui.button("Save server configuration").clicked(){if let Some(path)=dialogs::save(){self.result=self.config.validate().and_then(|_|rustapi::workspace::atomic_write(&path,&serde_json::to_vec_pretty(&self.config)?)).map(|_|{self.config_path=Some(path);"Server configuration saved".into()}).unwrap_or_else(|error|error.to_string());}}});
-                    ui.horizontal(|ui|{ui.label("Port (0 = random)");ui.add(egui::DragValue::new(&mut self.config.port));ui.checkbox(&mut self.config.public_documentation,"Publish documentation without authentication");});
-                    ui.text_edit_singleline(&mut self.user_name);egui::ComboBox::from_id_salt("server_role").selected_text(format!("{:?}",self.user_role)).show_ui(ui,|ui|{for role in [Role::Admin,Role::Editor,Role::Viewer]{ui.selectable_value(&mut self.user_role,role,format!("{role:?}"));}});
-                    if ui.button("Create 30-day token user").clicked(){match User::issue(self.user_name.clone(),self.user_role,30){Ok((user,token))=>{self.config.users.push(user);self.new_token=zeroize::Zeroizing::new(token);},Err(error)=>self.result=error.to_string()}}
-                    let mut remove=None;for(index,user)in self.config.users.iter().enumerate(){ui.horizontal(|ui|{ui.label(format!("{} · {:?} · expires {:?}",user.name,user.role,user.expires_at));if ui.small_button("Revoke user").clicked(){remove=Some(index);}});}
-if let Some(index)=remove{self.config.users.remove(index);}
-                });
-                if !self.new_token.is_empty(){ui.label("New token (copy before closing; only its hash is saved)");ui.add(egui::TextEdit::singleline(&mut *self.new_token).password(true));if ui.button("Copy new team token").clicked(){ui.ctx().copy_text(self.new_token.to_string());}
-if ui.button("Use new token for this session").clicked(){action=Some(PlatformAction::Secrets(BTreeMap::from([(self.token_key.clone(),self.new_token.to_string())])));}}
-                if self.server.is_none()&&ui.button("Start self-hosted server").clicked(){let path=crate::storage::owned_path(&root,&[".local","team-data"]);match path.and_then(|path|TeamServer::start(&path,self.config.clone())){Ok(server)=>self.server=Some(server),Err(error)=>self.result=error.to_string()}}
-                if let Some(server)=&self.server{ui.label(format!("Listening on http://{}",server.server.address));if ui.button("Use this server URL").clicked(){self.endpoint=format!("http://{}",server.server.address);}
-if ui.button("Stop team server").clicked(){self.server=None;}}
-            });
-            egui::CollapsingHeader::new("AI request drafting (Ollama)").show(ui,|ui|{
-                ui.label("Model server URL");ui.text_edit_singleline(&mut self.ai_endpoint);
-                if ui.add_enabled(self.cancel.is_none(),egui::Button::new("List local models")).clicked(){let endpoint=self.ai_endpoint.clone();let service=service.clone();self.start(ctx,move|cancel|Ok(Item::Models(ai::models(&service,&endpoint,&cancel)?)));}
-                ui.text_edit_singleline(&mut self.model);egui::ComboBox::from_id_salt("ai_model").selected_text(&self.model).show_ui(ui,|ui|{for model in &self.models{ui.selectable_value(&mut self.model,model.clone(),model);}});
-                ui.label("Describe the request");ui.add(egui::TextEdit::multiline(&mut self.prompt).desired_rows(4));ui.checkbox(&mut self.context,"Include selected collection as redacted reference data");ui.small("Sends the prompt/context to this endpoint. The generated request opens as an unsent draft; generated scripts and transport overrides are discarded.");
-                if ui.add_enabled(self.cancel.is_none(),egui::Button::new("Generate request draft")).clicked(){let endpoint=self.ai_endpoint.clone();let model=self.model.clone();let prompt=self.prompt.clone();let collection=if self.context{collections.iter().find(|c|c.id==self.selected_local).cloned()}else{None};let service=service.clone();self.start(ctx,move|cancel|Ok(Item::Action(PlatformAction::draft(ai::draft(&service,&endpoint,&model,&prompt,collection.as_ref(),&cancel)?))));}
-            });
-            egui::CollapsingHeader::new("External secrets and MCP tools").show(ui,|ui|{
-                ui.label("Configure secret-providers.json with Vault KV v2 or AWS Secrets Manager bindings. Values resolve as {{vault:ext/alias}} and remain in memory.");
-                if ui.add_enabled(self.cancel.is_none(),egui::Button::new("Refresh external secrets")).clicked(){let root=root.clone();let service=service.clone();self.start(ctx,move|cancel|Ok(Item::Action(PlatformAction::ExternalSecrets(external_secrets::load(&root,&service,&cancel)?))));}
-                ui.label("MCP stdio command: rustapi mcp serve --workspace <directory>. Add --allow-execution only when the MCP client may run saved profiles.");
-            });
-            egui::CollapsingHeader::new("Workspace execution policy").show(ui,|ui|{
-                if ui.button("Load workspace policy").clicked(){match Policy::load(&root){Ok(policy)=>{self.hosts=policy.allowed_hosts.join("\n");self.policy=policy;},Err(error)=>self.result=error.to_string()}}
-                ui.checkbox(&mut self.policy.require_encryption,"Require encrypted transports");ui.checkbox(&mut self.policy.allow_insecure_tls,"Allow certificate verification overrides");ui.checkbox(&mut self.policy.allow_scripts,"Allow scripts");ui.checkbox(&mut self.policy.allow_external_secrets,"Allow external secret managers");ui.checkbox(&mut self.policy.allow_ai,"Allow AI endpoint calls");ui.checkbox(&mut self.policy.allow_mcp_execution,"Allow explicitly enabled MCP execution");ui.label("Allowed destination hosts, one per line (empty = unrestricted; *.example.test supported)");ui.add(egui::TextEdit::multiline(&mut self.hosts).desired_rows(3));
-                if ui.button("Save and apply workspace policy").clicked(){self.policy.allowed_hosts=self.hosts.lines().map(str::trim).filter(|s|!s.is_empty()).map(String::from).collect();self.result=self.policy.validate().and_then(|_|{let path=crate::storage::owned_path(&root,&["workspace-policy.json"])?;rustapi::workspace::atomic_write(&path,&serde_json::to_vec_pretty(&self.policy)?)?;service.reload_policy(&root)}).map(|_|"Policy applied to new requests".into()).unwrap_or_else(|error|error.to_string());}
-            });
-            if self.cancel.is_some(){ui.label("Operation in progress…");if ui.button("Cancel platform operation").clicked(){self.cancel();}}
-            ui.label(&self.result);if ui.button("Close self-hosted tools").clicked(){self.open=false;}
-        });
-        if !open {
-            self.open = false;
-        }
-        if self.cancel.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        action
     }
+    fn push_to_team(&mut self) {
+        let Some(mut collection) = self.team_collection() else {
+            return;
+        };
+        let setting = |collection: &Collection, key: &str| {
+            collection
+                .imported_settings
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(String::from)
+        };
+        let local_id = collection.id.clone();
+        let remote_id =
+            setting(&collection, "team.remote_id").unwrap_or_else(|| collection.id.clone());
+        let revision = setting(&collection, "team.revision").unwrap_or_else(|| "new".into());
+        collection.id.clone_from(&remote_id);
+        let token = self.team_token();
+        self.platform_tools.with_team(token, move |client| {
+            let revision = client.push(&collection, &revision)?;
+            Ok(Item::Action(PlatformAction::Linked {
+                local_id,
+                remote_id,
+                revision,
+            }))
+        });
+    }
+    fn pull_from_team(&mut self) {
+        let id = self.platform_tools.selected_remote.clone();
+        let token = self.team_token();
+        self.platform_tools.with_team(token, move |client| {
+            let revision = client.pull(&id)?;
+            let mut collection = revision.collection;
+            collection.id = uuid::Uuid::new_v4().to_string();
+            collection.file_path = None;
+            let settings = &mut collection.imported_settings;
+            settings.insert("team.remote_id".into(), id.into());
+            settings.insert("team.revision".into(), revision.revision.into());
+            Ok(Item::Action(PlatformAction::import(collection)))
+        });
+    }
+}
+
+pub fn page(ui: &mut Ui) -> AnyElement {
+    if ui.app.team_collection().is_none() {
+        ui.app.platform_tools.selected_local = ui
+            .app
+            .collections
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+    }
+    let cancel = ui.app.platform_tools.cancel.is_some();
+    let result = ui.app.platform_tools.result.clone();
+    let status = (cancel || !result.is_empty()).then(|| {
+        ui.card().child(
+            row()
+                .gap_2()
+                .children(cancel.then(|| Spinner::new().small()))
+                .child(Label::new(if cancel { "Working".to_owned() } else { result }).flex_1())
+                .children(cancel.then(|| {
+                    ui.button("Cancel operation", |app, _, _| app.platform_tools.cancel())
+                })),
+        )
+    });
+    let sections = [
+        ui.section("team", "Share with a team", true, team),
+        ui.section("host", "Host a team server", false, host),
+        ui.section("ai", "Draft a request with a local model", false, draft),
+        ui.section("secrets", "Outside secret managers and MCP", false, outside),
+        ui.section("policy", "Limits for this workspace", false, policy),
+    ];
+    let content = col()
+        .max_w(px(820.))
+        .child(ui.heading("Team and self-hosted tools"))
+        .child(ui.hint(
+            "Everything here is optional and needs no account. Nothing connects until you ask it to.",
+        ))
+        .children(status)
+        .children(sections);
+    ui.page("page", content)
+}
+
+fn team(ui: &mut Ui) -> AnyElement {
+    let endpoint = ui.text_field(
+        "Team server URL",
+        "http://127.0.0.1:9090",
+        lens!(platform_tools.endpoint),
+    );
+    let token = ui.text_field(
+        "Name of the secret that holds your team token",
+        "team_token",
+        lens!(platform_tools.token_key),
+    );
+    let choices = ui
+        .app
+        .collections
+        .iter()
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect::<Vec<_>>();
+    let has_collection = !choices.is_empty();
+    let collection = ui.select(
+        "Your collection",
+        choices,
+        lens!(platform_tools.selected_local),
+    );
+    let tools = &ui.app.platform_tools;
+    let idle = tools.cancel.is_none();
+    let selected = tools.selected_remote.clone();
+    let docs = format!(
+        "{}/v1/docs/{selected}",
+        tools.endpoint.trim_end_matches('/')
+    );
+    let entries = tools.catalog.clone();
+    let mut catalog = col().gap_1();
+    for entry in entries {
+        let id = entry.id.clone();
+        let line = ui.scoped(format!("remote/{id}"), |ui| {
+            let on = selected == id;
+            row()
+                .gap_3()
+                .child(
+                    ui.button(&entry.name, move |app, _, _| {
+                        app.platform_tools.selected_remote = id.clone();
+                    })
+                    .ghost()
+                    .selected(on),
+                )
+                .child(ui.hint(format!(
+                    "Version {}, {} requests, updated {}",
+                    entry.version, entry.requests, entry.updated_at
+                )))
+        });
+        catalog = catalog.child(line);
+    }
+    let chosen = !selected.is_empty();
+    col()
+        .gap_3()
+        .child(endpoint)
+        .child(token)
+        .child(
+            row()
+                .items_end()
+                .gap_2()
+                .child(ui.labelled("Your collection", row().child(collection)))
+                .child(enabled(
+                    ui.button("Send to the team", |app, _, _| app.push_to_team()),
+                    idle && has_collection,
+                )),
+        )
+        .child(ui.hint(
+            "Credentials are redacted and vault references kept. If someone else changed it first, import their copy and compare before sending again.",
+        ))
+        .child(row().child(enabled(
+            ui.button("Refresh catalog", |app, _, _| {
+                let token = app.team_token();
+                app.platform_tools
+                    .with_team(token, |client| Ok(Item::Catalog(client.catalog()?)));
+            }),
+            idle,
+        )))
+        .child(catalog)
+        .child(
+            row()
+                .gap_2()
+                .child(enabled(
+                    ui.button("Import as a local copy", |app, _, _| app.pull_from_team()),
+                    idle && chosen,
+                ))
+                .child(enabled(
+                    ui.button("Copy documentation link", move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(docs.clone()));
+                    }),
+                    chosen,
+                )),
+        )
+        .into_any_element()
+}
+
+fn host(ui: &mut Ui) -> AnyElement {
+    let tools = &ui.app.platform_tools;
+    let path = tools
+        .config_path
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let address = tools
+        .server
+        .as_ref()
+        .map(|server| format!("http://{}", server.server.address));
+    if let Some(address) = address {
+        let url = address.clone();
+        return col()
+            .gap_2()
+            .child(Label::new(format!("Listening on {address}")))
+            .child(
+                row()
+                    .gap_2()
+                    .child(ui.button("Use this server above", move |app, _, _| {
+                        app.platform_tools.endpoint.clone_from(&url);
+                    }))
+                    .child(ui.button("Stop team server", |app, _, _| {
+                        app.platform_tools.server = None;
+                    })),
+            )
+            .child(ui.hint("Stop it to change people or settings."))
+            .into_any_element();
+    }
+    let users = tools.config.users.clone();
+    let token = !tools.new_token.is_empty();
+    let port = ui.number("Port", 0..=u16::MAX, lens!(platform_tools.config.port));
+    let public = ui.check(
+        "Let anyone read the documentation",
+        lens!(platform_tools.config.public_documentation),
+    );
+    let name = ui.input("Person", "Name", lens!(platform_tools.user_name));
+    let role = ui.select(
+        "Role",
+        options(&[Role::Admin, Role::Editor, Role::Viewer], |role| {
+            format!("{role:?}")
+        }),
+        lens!(platform_tools.user_role),
+    );
+    let mut people = col().gap_1();
+    for (index, user) in users.iter().enumerate() {
+        let line = ui.scoped(format!("user/{index}"), |ui| {
+            row()
+                .gap_3()
+                .child(Label::new(user.name.clone()).w(px(180.)))
+                .child(ui.hint(format!("{:?}", user.role)).w(px(70.)))
+                .child(ui.hint(format!("Until {}", describe_expiry(user))).flex_1())
+                .child(ui.button("Revoke", move |app, _, _| {
+                    app.platform_tools.config.users.remove(index);
+                }))
+        });
+        people = people.child(line);
+    }
+    let new_token = token.then(|| {
+        ui.card()
+            .child(Label::new(
+                "New token created. Copy it now: only a hash is saved, so it cannot be shown again.",
+            ))
+            .child(
+                row()
+                    .gap_2()
+                    .child(ui.primary("Copy token", |app, _, cx| {
+                        let token = app.platform_tools.new_token.to_string();
+                        cx.write_to_clipboard(ClipboardItem::new_string(token));
+                    }))
+                    .child(ui.button("Use it myself until I quit", |app, _, _| {
+                        let tools = &app.platform_tools;
+                        let (key, token) = (tools.token_key.clone(), tools.new_token.to_string());
+                        app.session_secrets.insert(key, token);
+                    })),
+            )
+    });
+    col()
+        .gap_3()
+        .children(path.map(|path| ui.hint(path)))
+        .child(ui.hint(
+            "Listens on this computer only. Put a proxy with TLS in front of it for others to reach it.",
+        ))
+        .child(
+            row()
+                .gap_4()
+                .items_end()
+                .child(ui.labelled("Port (0 picks a free one)", port))
+                .child(public),
+        )
+        .child(ui.heading("People"))
+        .child(people)
+        .child(
+            row()
+                .gap_2()
+                .child(name.w(px(200.)))
+                .child(role)
+                .child(ui.button("Add with a 30-day token", |app, _, _| {
+                    let tools = &mut app.platform_tools;
+                    match User::issue(tools.user_name.clone(), tools.user_role, 30) {
+                        Ok((user, token)) => {
+                            tools.config.users.push(user);
+                            tools.new_token = zeroize::Zeroizing::new(token);
+                        }
+                        Err(error) => tools.report(Err(error)),
+                    }
+                })),
+        )
+        .children(new_token)
+        .child(
+            row()
+                .gap_2()
+                .child(ui.primary("Start team server", |app, _, _| {
+                    let tools = &mut app.platform_tools;
+                    let root = storage::get_app_data_dir();
+                    let started = storage::owned_path(&root, &[".local", "team-data"])
+                        .and_then(|path| TeamServer::start(&path, tools.config.clone()));
+                    match started {
+                        Ok(server) => tools.server = Some(server),
+                        Err(error) => tools.report(Err(error)),
+                    }
+                }))
+                .child(ui.button("Load settings", |app, window, cx| {
+                    super::files::open("Load team server settings").then(
+                        app,
+                        window,
+                        cx,
+                        |app, path, _, _| {
+                            let tools = &mut app.platform_tools;
+                            let loaded = rustapi::tools_cli::read(&path, 1024 * 1024)
+                                .and_then(|text| Ok(serde_json::from_str::<Config>(&text)?))
+                                .and_then(|config| {
+                                    config.validate()?;
+                                    Ok(config)
+                                });
+                            match loaded {
+                                Ok(config) => {
+                                    tools.config = config;
+                                    tools.config_path = Some(path);
+                                }
+                                Err(error) => tools.report(Err(error)),
+                            }
+                        },
+                    );
+                }))
+                .child(ui.button("Save settings", |app, window, cx| {
+                    super::files::save("Save team server settings")
+                        .json("team-server")
+                        .then(app, window, cx, |app, path, _, _| {
+                            let tools = &mut app.platform_tools;
+                            let saved = tools.config.validate().and_then(|()| {
+                                let bytes = serde_json::to_vec_pretty(&tools.config)?;
+                                rustapi::workspace::atomic_write(&path, &bytes)
+                            });
+                            if saved.is_ok() {
+                                tools.config_path = Some(path);
+                            }
+                            tools.report(saved.map(|()| "Settings saved.".into()));
+                        });
+                })),
+        )
+        .into_any_element()
+}
+fn describe_expiry(user: &User) -> String {
+    serde_json::to_value(user.expires_at)
+        .ok()
+        .and_then(|value| value.as_str().map(|text| text.chars().take(10).collect()))
+        .unwrap_or_else(|| "revoked".into())
+}
+
+fn draft(ui: &mut Ui) -> AnyElement {
+    let endpoint = ui.text_field(
+        "Ollama URL",
+        "http://127.0.0.1:11434",
+        lens!(platform_tools.ai_endpoint),
+    );
+    let model = ui.input("Model", "Model name", lens!(platform_tools.model));
+    let tools = &ui.app.platform_tools;
+    let (idle, models, current) = (
+        tools.cancel.is_none(),
+        tools.models.clone(),
+        tools.model.clone(),
+    );
+    let ready = idle && !tools.model.trim().is_empty() && !tools.prompt.trim().is_empty();
+    let known = (!models.is_empty()).then(|| {
+        ui.choose(
+            "Installed models",
+            &current,
+            options(&models, Clone::clone),
+            |app, model| {
+                app.platform_tools.model = model;
+            },
+        )
+    });
+    let prompt = ui.area(
+        "What should the request do?",
+        "Create a customer with a name and an email",
+        3,
+        lens!(platform_tools.prompt),
+    );
+    let context = ui.check(
+        "Show it the collection chosen above, redacted",
+        lens!(platform_tools.context),
+    );
+    col()
+        .gap_3()
+        .child(endpoint)
+        .child(ui.labelled(
+            "Model",
+            row()
+                .gap_2()
+                .child(model.w(px(240.)))
+                .children(known)
+                .child(enabled(
+                    ui.button("List installed models", |app, _, _| {
+                        let service = app.service.clone();
+                        let endpoint = app.platform_tools.ai_endpoint.clone();
+                        app.platform_tools.start(move |cancel| {
+                            Ok(Item::Models(ai::models(&service, &endpoint, &cancel)?))
+                        });
+                    }),
+                    idle,
+                )),
+        ))
+        .child(ui.labelled("What should the request do?", prompt))
+        .child(context)
+        .child(row().child(enabled(
+            ui.primary("Draft request", |app, _, _| {
+                let service = app.service.clone();
+                let collection = app
+                    .platform_tools
+                    .context
+                    .then(|| app.team_collection())
+                    .flatten();
+                let tools = &mut app.platform_tools;
+                let (endpoint, model, prompt) = (
+                    tools.ai_endpoint.clone(),
+                    tools.model.clone(),
+                    tools.prompt.clone(),
+                );
+                tools.start(move |cancel| {
+                    let request = ai::draft(
+                        &service,
+                        &endpoint,
+                        &model,
+                        &prompt,
+                        collection.as_ref(),
+                        &cancel,
+                    )?;
+                    Ok(Item::Action(PlatformAction::draft(request)))
+                });
+            }),
+            ready,
+        )))
+        .child(ui.hint(
+            "Your description goes to that address. The draft opens unsent, without scripts or connection settings.",
+        ))
+        .into_any_element()
+}
+
+fn outside(ui: &mut Ui) -> AnyElement {
+    let idle = ui.app.platform_tools.cancel.is_none();
+    col()
+        .gap_3()
+        .child(Label::new(
+            "List Vault KV v2 or AWS Secrets Manager entries in secret-providers.json. Use them as {{vault:ext/alias}}; the values stay in memory.",
+        ))
+        .child(row().child(enabled(
+            ui.button("Fetch outside secrets", |app, _, _| {
+                let (root, service) = (storage::get_app_data_dir(), app.service.clone());
+                app.platform_tools.start(move |cancel| {
+                    let values = external_secrets::load(&root, &service, &cancel)?;
+                    Ok(Item::Action(PlatformAction::ExternalSecrets(values)))
+                });
+            }),
+            idle,
+        )))
+        .child(Label::new("Give an MCP client access to this workspace with:"))
+        .child(ui.mono("rustapi mcp serve --workspace <directory>"))
+        .child(ui.hint("Add --allow-execution only if that client may run saved profiles."))
+        .into_any_element()
+}
+
+fn policy(ui: &mut Ui) -> AnyElement {
+    if !ui.app.platform_tools.policy_loaded {
+        ui.app.platform_tools.load_policy();
+    }
+    let checks = [
+        ui.check(
+            "Require encrypted connections",
+            lens!(platform_tools.policy.require_encryption),
+        ),
+        ui.check(
+            "Allow requests to skip certificate checks",
+            lens!(platform_tools.policy.allow_insecure_tls),
+        ),
+        ui.check("Allow scripts", lens!(platform_tools.policy.allow_scripts)),
+        ui.check(
+            "Allow outside secret managers",
+            lens!(platform_tools.policy.allow_external_secrets),
+        ),
+        ui.check("Allow model servers", lens!(platform_tools.policy.allow_ai)),
+        ui.check(
+            "Allow MCP clients to run profiles",
+            lens!(platform_tools.policy.allow_mcp_execution),
+        ),
+    ];
+    let hosts = ui.area(
+        "Allowed hosts",
+        "api.example.com\n*.example.test",
+        3,
+        lens!(platform_tools.hosts),
+    );
+    col()
+        .gap_3()
+        .child(col().gap_2().children(checks))
+        .child(ui.labelled("Allowed hosts, one per line. Empty allows all.", hosts))
+        .child(
+            row()
+                .gap_2()
+                .child(ui.primary("Save limits", |app, _, _| {
+                    let service: Arc<HttpService> = app.service.clone();
+                    app.platform_tools.save_policy(&service);
+                }))
+                .child(ui.button("Undo changes", |app, _, _| app.platform_tools.load_policy())),
+        )
+        .into_any_element()
 }

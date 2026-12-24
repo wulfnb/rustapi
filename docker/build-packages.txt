@@ -1,12 +1,13 @@
 build-essential
 pkg-config
+libfontconfig-dev
 libssl-dev
 libx11-dev
 libxi-dev
 libxcursor-dev
 libxrandr-dev
 libxinerama-dev
+libxcb1-dev
 libxkbcommon-dev
-libxkbcommon-x11-0
+libxkbcommon-x11-dev
 libwayland-dev
-libegl1-mesa-dev

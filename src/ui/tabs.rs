@@ -42,6 +42,21 @@ pub struct TabManager {
     pub active_tab_idx: Option<usize>,
 }
 
+/// Shows the same query in the URL and in the parameter table. Editing either one rewrites
+/// the other, so whatever only one of them holds would be lost on the first edit.
+fn align_query(request: &mut ApiRequest) {
+    let in_url = request
+        .url
+        .split('#')
+        .next()
+        .is_some_and(|u| u.contains('?'));
+    let in_table = request.query_params.iter().any(|row| row.enabled);
+    if in_url && !in_table {
+        rustapi::http::sync_url_to_query_params(&request.url, &mut request.query_params);
+    } else if in_table && !in_url {
+        rustapi::http::sync_query_params_to_url(&mut request.url, &request.query_params);
+    }
+}
 impl TabManager {
     pub fn new() -> Self {
         Self {
@@ -62,6 +77,8 @@ impl TabManager {
                 return;
             }
         }
+        let mut request = request;
+        align_query(&mut request);
         let mut tab = OpenRequestTab::new(request);
         tab.collection_id = collection_id;
         self.tabs.push(tab);

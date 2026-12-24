@@ -16,5 +16,5 @@ RUN case "$TARGETARCH" in \
     && echo "$cov_sha  /tmp/cov.tar.gz" | sha256sum --check \
     && tar -xzf /tmp/cov.tar.gz -C /usr/local/bin cargo-llvm-cov \
     && rm /tmp/cov.tar.gz
-ENV CARGO_BUILD_JOBS=2 LIBGL_ALWAYS_SOFTWARE=1 XDG_CURRENT_DESKTOP=GNOME \
+ENV CARGO_BUILD_JOBS=2 XDG_CURRENT_DESKTOP=GNOME \
     NO_PROXY=127.0.0.1,localhost

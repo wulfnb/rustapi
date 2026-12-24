@@ -172,7 +172,8 @@ transport trust default. P1 means necessary for the agreed usable REST release.
 Keep the existing Rust/egui foundation. Put a versioned domain/workspace model,
 resolved-request representation, execution service, storage, import adapters and
 runner behind library APIs; GUI and CLI should be adapters over these services.
-A UI rewrite is not required to address these gaps. A JavaScript engine, if added,
+A UI rewrite is not required to address these gaps (the later move from egui to GPUI was
+made for its own sake). A JavaScript engine, if added,
 needs explicit time/memory limits and filesystem/network capability boundaries;
 API script compatibility must be tested separately from runtime availability.
 
