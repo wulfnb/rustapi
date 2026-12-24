@@ -31,7 +31,7 @@ fn saving_local_vault_never_persists_external_or_session_secrets() {
         ]),
         ..Default::default()
     };
-    let mut h = Harness::new(app, |ctx, app| app.vault_window(ctx));
+    let mut h = Harness::new(app, |ui, app| app.vault_window(ui.ctx()));
     h.click("Save secret");
     let saved = rustapi::secrets::load(
         &profile.directory.path().join(".local/vault.json"),
@@ -58,8 +58,8 @@ fn lossy_import_review_cancel_and_accept_control_persistence() {
         dialogs: Box::new(ChosenFile(Some(source.clone()))),
         ..Default::default()
     };
-    let mut harness = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let mut harness = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     harness.state.choose_import();
     harness.refresh();
@@ -125,8 +125,8 @@ fn file_dialog_commands_handle_chosen_files_and_cancellation() {
         dialogs: Box::new(ChosenFile(Some(source.clone()))),
         ..Default::default()
     };
-    let mut h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let mut h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     h.click("Import");
     h.click("Choose collection or environment JSON");
@@ -182,7 +182,7 @@ fn application_renders_welcome_toolbar_editor_modals_and_history_actions() {
     let _profile = Profile::new();
     let mut h = Harness::new(
         app_with_collection(),
-        |ctx: &egui::Context, app: &mut RustApiApp| app.render(ctx),
+        |ui: &mut egui::Ui, app: &mut RustApiApp| app.render(ui),
     );
     h.right_click("Managed");
     h.click("Add request");
@@ -208,7 +208,7 @@ fn application_renders_welcome_toolbar_editor_modals_and_history_actions() {
     assert!(h.state.show_code);
     h.click("Python");
     h.click("Copy");
-    assert!(!h.output.platform_output.copied_text.is_empty());
+    assert!(!h.copied_text().is_empty());
     h.click("Close");
     h.click("+");
     h.state.new_name = "Created".into();
@@ -254,8 +254,8 @@ fn application_receives_network_results_and_saves_history() {
     assert!(app.tab_manager.active_tab().unwrap().pending.is_some());
     let message = app.receiver.recv_timeout(Duration::from_secs(10)).unwrap();
     app.sender.send(message).unwrap();
-    let h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     assert!(h.state.tab_manager.active_tab().unwrap().pending.is_none());
     assert!(h
@@ -329,7 +329,7 @@ fn desktop_windows_persist_environment_and_collection_edits() {
     let _profile = Profile::new();
     let mut h = Harness::new(
         app_with_collection(),
-        |ctx: &egui::Context, app: &mut RustApiApp| app.render(ctx),
+        |ui: &mut egui::Ui, app: &mut RustApiApp| app.render(ui),
     );
     let cid = h.state.collections[0].id.clone();
     h.state.action(Action::Edit(cid.clone(), None));
@@ -369,8 +369,8 @@ fn saved_example_ui_capture_try_and_restart() {
         body: "{\"id\":9}".into(),
         ..Default::default()
     });
-    let mut h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let mut h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     h.click("Saved examples (0)");
     h.click("Save response as example");
@@ -406,8 +406,8 @@ fn workspace_document_ui_saves_and_reopens_offline() {
     app.documents.open = true;
     app.documents.name = "WORKSPACE-README.md".into();
     app.documents.text = "# API guide\nLocal text".into();
-    let mut h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let mut h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     h.click("Save document");
     assert!(h.state.documents.error.is_empty());
@@ -429,8 +429,8 @@ fn unsaved_document_draft_recovers_in_its_workspace() {
     app.documents.open = true;
     app.documents.name = "Draft.md".into();
     app.documents.text = "Unsaved local text".into();
-    let _h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let _h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     let recovered = DocumentEditor::recover();
     assert_eq!(recovered.name, "Draft.md");
@@ -490,13 +490,13 @@ fn desktop_debug_console_copies_redacted_events_and_clears_session() {
     app.service
         .debug
         .push("network", "info", serde_json::json!({"status":200}));
-    let mut h = Harness::new(app, |ctx: &egui::Context, app: &mut RustApiApp| {
-        app.render(ctx)
+    let mut h = Harness::new(app, |ui: &mut egui::Ui, app: &mut RustApiApp| {
+        app.render(ui)
     });
     h.click("View ⏷");
     h.click("Debug console");
     h.click("Copy redacted events");
-    assert!(h.output.platform_output.copied_text.contains("200"));
+    assert!(h.copied_text().contains("200"));
     h.click("Clear console");
     assert!(h.state.service.debug.snapshot().is_empty());
     h.click("Close console");

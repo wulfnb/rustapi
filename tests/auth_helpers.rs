@@ -6,6 +6,14 @@ use rustapi::{
 use sha2::{Digest, Sha256};
 use std::time::{Duration, UNIX_EPOCH};
 
+/// Hashes without the application's own helper, so signatures are checked independently.
+fn independent_sha256(data: impl AsRef<[u8]>) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[test]
 fn jwt_matches_independent_python_hmac_vector_and_rejects_unsafe_inputs() {
     let mut config = JwtConfig {
@@ -194,7 +202,7 @@ fn aws_sdk_reference_signature_and_s3_payload_checksum() {
     let client = reqwest::Client::new();
     let mut request = client
         .get("https://some-endpoint.some-region.amazonaws.com")
-        .header("some-header", "テスト")
+        .header("some-header", "テスト".as_bytes())
         .build()
         .unwrap();
     let time = chrono::DateTime::parse_from_rfc3339("2015-08-30T12:36:00Z")
@@ -225,7 +233,7 @@ fn aws_sdk_reference_signature_and_s3_payload_checksum() {
     .unwrap();
     assert_eq!(
         request.headers()["x-amz-content-sha256"],
-        format!("{:x}", Sha256::digest([0, 255, 13, 10]))
+        independent_sha256([0, 255, 13, 10])
     );
     assert_eq!(
         request.headers()["x-amz-security-token"],
@@ -259,7 +267,7 @@ fn digest_auth_int_replays_exact_binary_and_matches_independent_hash() {
             })
             .unwrap();
         let auth: digest_auth::AuthorizationHeader = header.parse().unwrap();
-        let hash = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+        let hash = |data: &[u8]| independent_sha256(data);
         let ha1 = hash(b"user:test:private-password");
         let ha2 = hash(format!("POST:/path?x=1:{}", hash(&request.body)).as_bytes());
         let expected = hash(

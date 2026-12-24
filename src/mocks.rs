@@ -104,7 +104,7 @@ impl MockConfig {
                 .chain(rule.headers.iter())
             {
                 reqwest::header::HeaderName::from_bytes(key.as_bytes())?;
-                reqwest::header::HeaderValue::from_str(value)?;
+                crate::utils::header_value(value)?;
             }
         }
         Ok(())

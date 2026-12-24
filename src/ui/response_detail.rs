@@ -93,7 +93,7 @@ fn tree(ui: &mut egui::Ui, key: &str, value: &serde_json::Value, depth: usize, b
     }
 }
 pub fn render_response_tree(ui: &mut egui::Ui, response: &ApiResponse) {
-    let id = ui.id().with("json_pointer");
+    let id = ui.scope_id().with("json_pointer");
     let mut pointer = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
@@ -141,7 +141,7 @@ pub fn render_response_preview(ui: &mut egui::Ui, response: &ApiResponse) {
             ui.label("Image preview input exceeds 8 MiB. Download the full response.");
             return;
         }
-        let id = ui.id().with("image_preview");
+        let id = ui.scope_id().with("image_preview");
         let digest = Sha256::digest(bytes).to_vec();
         let mut cached = ui.data(|data| data.get_temp::<ImagePreview>(id));
         if cached.as_ref().is_none_or(|cache| cache.digest != digest) {
@@ -162,7 +162,7 @@ pub fn render_response_preview(ui: &mut egui::Ui, response: &ApiResponse) {
             match &cache.result {
                 Ok(texture) => {
                     ui.add(
-                        egui::Image::new((texture.id(), texture.size_vec2()))
+                        egui::Image::new((texture.id(), texture.resolution_vec2()))
                             .max_width(ui.available_width())
                             .max_height(500.),
                     );

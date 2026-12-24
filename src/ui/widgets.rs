@@ -3,7 +3,7 @@
 use super::theme::{layer, tokens, HOVER_LAYER, PRESSED_LAYER, RADIUS_MD, RADIUS_SM};
 use egui::{
     vec2, Align2, Color32, FontId, Response, RichText, Sense, Stroke, TextStyle, TextWrapMode, Ui,
-    WidgetInfo, WidgetText, WidgetType,
+    WidgetInfo, WidgetText,
 };
 
 const LIST_ITEM_HEIGHT: f32 = 28.0;
@@ -38,12 +38,7 @@ pub fn list_item(
         Sense::click_and_drag(),
     );
     response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            accessible,
-        )
+        WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, accessible)
     });
     if !ui.is_rect_visible(rect) {
         return response;
@@ -113,14 +108,8 @@ pub fn tab(ui: &mut Ui, selected: bool, label: &str, badge: Option<usize>) -> Re
     let badge_width = badge_galley.as_ref().map_or(0.0, |g| g.size().x + 14.0);
     let size = vec2(galley.size().x + badge_width + 20.0, 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
+    response
+        .widget_info(|| WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, RADIUS_SM, state_layer(&response));
@@ -152,15 +141,15 @@ pub fn filled_button(ctx: &egui::Context, text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_owned()).color(t.on_primary).strong())
         .fill(t.primary)
         .stroke(Stroke::NONE)
-        .rounding(RADIUS_MD)
+        .corner_radius(RADIUS_MD)
 }
 
 /// A small read-only status chip, tinted by `color`.
 pub fn chip(ui: &mut Ui, text: impl Into<String>, color: Color32) -> Response {
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(layer(color, 0.16))
-        .rounding(RADIUS_MD)
-        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+        .corner_radius(RADIUS_MD)
+        .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text.into()).color(color).strong())
         })
@@ -180,10 +169,10 @@ pub fn banner(ui: &mut Ui, kind: BannerKind, message: &str, actions: impl FnOnce
         BannerKind::Error => (t.error_container, t.on_error_container, "⚠"),
         BannerKind::Info => (t.surface_container_high, t.on_surface, "ℹ"),
     };
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(fill)
-        .rounding(RADIUS_MD)
-        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+        .corner_radius(RADIUS_MD)
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -212,13 +201,13 @@ pub fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
 /// Bottom action row for a dialog. Show it with `show_inside` before the
 /// dialog body (wrapped in a `ScrollArea`), so Save/Close stay visible
 /// however long the body gets.
-pub fn dialog_footer(id: &str) -> egui::TopBottomPanel {
-    egui::TopBottomPanel::bottom(egui::Id::new(id).with("dialog_footer"))
-        .frame(egui::Frame::none().inner_margin(egui::Margin {
-            left: 0.0,
-            right: 0.0,
-            top: 8.0,
-            bottom: 0.0,
+pub fn dialog_footer(id: &str) -> egui::Panel {
+    egui::Panel::bottom(egui::Id::unique(id).with("dialog_footer"))
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 8,
+            bottom: 0,
         }))
         .show_separator_line(true)
 }

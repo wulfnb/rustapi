@@ -17,8 +17,8 @@ fn self_hosted_server_token_catalog_push_pull_and_policy_controls() {
     state.config.port = 0;
     let mut secrets = BTreeMap::new();
     let mut actions = vec![];
-    let mut h = Harness::new(state, |ctx, state| {
-        if let Some(action) = state.window(ctx, &collections, service.clone(), &secrets) {
+    let mut h = Harness::new(state, |ui, state| {
+        if let Some(action) = state.window(ui.ctx(), &collections, service.clone(), &secrets) {
             match action {
                 PlatformAction::Secrets(values) => secrets.extend(values),
                 other => actions.push(other),
@@ -66,7 +66,7 @@ fn self_hosted_server_token_catalog_push_pull_and_policy_controls() {
         .iter()
         .any(|a| matches!(a, PlatformAction::Import(_))));
 }
-fn wait<F: FnMut(&egui::Context, &mut PlatformTools)>(h: &mut Harness<PlatformTools, F>) {
+fn wait<F: FnMut(&mut egui::Ui, &mut PlatformTools)>(h: &mut Harness<PlatformTools, F>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while h.state.cancel.is_some() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));

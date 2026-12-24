@@ -199,3 +199,18 @@ fn unsupported_sdk_options_fail_explicitly_and_template_data_is_not_reexpanded()
         generate_code(&request, CodeGenLanguage::Http, None).contains("cannot inline upload files")
     );
 }
+
+#[test]
+fn rust_generator_sends_non_ascii_headers_as_bytes() {
+    let request = ApiRequest {
+        url: "https://test/".into(),
+        headers: vec![
+            KeyValue::new("X-Name", "café"),
+            KeyValue::new("X-Plain", "plain"),
+        ],
+        ..Default::default()
+    };
+    let code = generate_code(&request, CodeGenLanguage::Rust, None);
+    assert!(code.contains("\"café\".as_bytes()"), "{code}");
+    assert!(code.contains("\"plain\");"), "{code}");
+}

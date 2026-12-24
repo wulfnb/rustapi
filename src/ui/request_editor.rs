@@ -92,7 +92,7 @@ if ui.button("Use introspection query").clicked(){graphql.query=rustapi::graphql
                 if let Err(error)=graphql.body(){ui.colored_label(ui.visuals().error_fg_color,error.to_string());}
                 egui::CollapsingHeader::new("GraphQL schema / field catalog").show(ui,|ui|{
                     ui.small("Paste SDL or an introspection response, then inspect its type fields.");
-                    let catalog_id=ui.id().with("graphql_catalog");
+                    let catalog_id=ui.scope_id().with("graphql_catalog");
                     if ui.add(egui::TextEdit::multiline(&mut graphql.schema).code_editor().desired_rows(4)).changed(){ui.data_mut(|data|data.remove::<Result<Vec<String>,String>>(catalog_id));}
                     if ui.button("Inspect schema fields").clicked(){let result=graphql.fields().map_err(|error|error.to_string());ui.data_mut(|data|data.insert_temp(catalog_id,result));}
                     if let Some(result)=ui.data(|data|data.get_temp::<Result<Vec<String>,String>>(catalog_id)){match result{Ok(fields)=>{for field in fields.into_iter().take(200){ui.label(field);}},Err(error)=>{ui.label(error);}}}
@@ -156,7 +156,7 @@ pub fn render_key_value_editor(ui: &mut Ui, items: &mut Vec<KeyValue>) {
         ui.push_id(idx, |ui| {
             // Row hover state from the previous frame, so the background can
             // be painted behind the row and the delete icon can light up.
-            let hover_id = ui.id().with("row_hovered");
+            let hover_id = ui.scope_id().with("row_hovered");
             let hovered = ui.data(|d| d.get_temp::<bool>(hover_id).unwrap_or(false));
             let background = ui.painter().add(egui::Shape::Noop);
             let row = ui.horizontal(|ui| {
@@ -337,11 +337,11 @@ pub fn render_url_bar(
     ui.horizontal(|ui| {
         ui.add_space(12.0);
         // Method, URL and actions share one outlined field.
-        egui::Frame::none()
+        egui::Frame::NONE
             .fill(t.surface_container)
             .stroke(egui::Stroke::new(1.0_f32, t.outline_variant))
-            .rounding(super::theme::RADIUS_MD)
-            .inner_margin(egui::Margin::same(4.0))
+            .corner_radius(super::theme::RADIUS_MD)
+            .inner_margin(egui::Margin::same(4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width() - 12.0);
                 ui.horizontal(|ui| {
@@ -384,8 +384,7 @@ pub fn render_url_bar(
                     let url_edit = egui::TextEdit::singleline(&mut request.url)
                         .hint_text("Enter request URL")
                         .font(egui::TextStyle::Monospace)
-                        .frame(false)
-                        .margin(egui::vec2(6.0, 4.0))
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 4)))
                         .desired_width(url_width);
 
                     let url_response = ui.add(url_edit);

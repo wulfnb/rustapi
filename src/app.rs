@@ -1057,8 +1057,8 @@ impl RustApiApp {
     }
 }
 impl eframe::App for RustApiApp {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.render(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.render(ui);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.persist_drafts();
@@ -1079,7 +1079,8 @@ impl RustApiApp {
             self.import(result);
         }
     }
-    pub(crate) fn render(&mut self, ctx: &egui::Context) {
+    pub(crate) fn render(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
         let export = egui::KeyboardShortcut::new(
             egui::Modifiers {
@@ -1109,7 +1110,7 @@ impl RustApiApp {
 
         self.process_messages();
         // The theme only needs installing once per context, not every frame.
-        let themed = egui::Id::new("rustapi_theme_applied");
+        let themed = egui::Id::unique("rustapi_theme_applied");
         if !ctx.data(|d| d.get_temp::<bool>(themed).unwrap_or(false)) {
             apply_theme(ctx, self.theme);
             ctx.data_mut(|d| d.insert_temp(themed, true));
@@ -1129,14 +1130,14 @@ impl RustApiApp {
             self.persist_drafts();
         }
         let t = crate::ui::theme::tokens(ctx);
-        egui::TopBottomPanel::top("top")
+        egui::Panel::top("top")
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(t.surface_container_low)
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
                     .stroke(egui::Stroke::new(1.0_f32, t.outline_variant)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("⚡ RustAPI")
@@ -1160,13 +1161,13 @@ impl RustApiApp {
                         );
                         ui.separator();
                         if ui.button("Open / create workspace").clicked() {
-                            ui.close_menu();
+                            ui.close();
                             if let Some(p) = rfd::FileDialog::new().pick_folder() {
                                 self.open_workspace(&p);
                             }
                         }
                         if ui.button("Show in file manager").clicked() {
-                            ui.close_menu();
+                            ui.close();
                             reveal_in_file_manager(&workspace);
                         }
                     })
@@ -1176,16 +1177,16 @@ impl RustApiApp {
                         ui.menu_button("View ⏷", |ui| {
                             if ui.button("History").clicked() {
                                 self.show_history = true;
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Debug console").clicked() {
                                 self.show_debug = true;
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Inspect variables").clicked() {
                                 self.show_inspector = true;
                                 self.reveal_inspector = false;
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.separator();
                             ui.label(
@@ -1203,7 +1204,7 @@ impl RustApiApp {
                                     ui.ctx().set_theme(crate::ui::theme::preference(choice));
                                     let result = storage::save_app_state(&self.app_state());
                                     self.result(result);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -1217,7 +1218,7 @@ impl RustApiApp {
                             ] {
                                 if ui.button(label).clicked() {
                                     *open = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                             ui.separator();
@@ -1229,7 +1230,7 @@ impl RustApiApp {
                             ] {
                                 if ui.button(label).clicked() {
                                     *open = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -1317,15 +1318,15 @@ impl RustApiApp {
             .active_tab()
             .filter(|t| t.collection_id.is_some())
             .map(|t| t.request.id.clone());
-        egui::SidePanel::left("collections")
-            .default_width(280.)
+        egui::Panel::left("collections")
+            .default_size(280.)
             .resizable(true)
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(t.surface_container_low)
-                    .inner_margin(egui::Margin::symmetric(8.0, 10.0)),
+                    .inner_margin(egui::Margin::symmetric(8, 10)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("COLLECTIONS")
@@ -1346,7 +1347,7 @@ impl RustApiApp {
                             .hint_text("🔍 Search requests")
                             .desired_width(ui.available_width() - if clear { 30.0 } else { 0.0 }),
                     );
-                    if clear && ui.small_button("✕").on_hover_text("Clear search").clicked() {
+                    if clear && ui.small_button("×").on_hover_text("Clear search").clicked() {
                         self.search.clear();
                     }
                 });
@@ -1477,7 +1478,7 @@ impl RustApiApp {
                             ] {
                                 if ui.button(label).clicked() {
                                     action = Some(a);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -1487,7 +1488,7 @@ impl RustApiApp {
         if let Some(a) = action {
             self.action(a);
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let mut close = None;
             egui::ScrollArea::horizontal()
                 .id_salt("tab_scroll")
@@ -1497,14 +1498,14 @@ impl RustApiApp {
                             ui.push_id(&t.id, |ui| {
                                 let active = self.tab_manager.active_tab_idx == Some(i);
                                 let theme = crate::ui::theme::tokens(ui.ctx());
-                                egui::Frame::none()
+                                egui::Frame::NONE
                                     .fill(if active {
                                         theme.surface_container_high
                                     } else {
                                         egui::Color32::TRANSPARENT
                                     })
-                                    .rounding(crate::ui::theme::RADIUS_MD)
-                                    .inner_margin(egui::Margin::symmetric(6.0, 0.0))
+                                    .corner_radius(crate::ui::theme::RADIUS_MD)
+                                    .inner_margin(egui::Margin::symmetric(6, 0))
                                     .show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
                                         ui.label(
@@ -1558,7 +1559,7 @@ impl RustApiApp {
                         egui::TextEdit::singleline(&mut tab.request.name)
                             .hint_text("Untitled request")
                             .font(egui::TextStyle::Heading)
-                            .frame(false)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                             .desired_width(ui.available_width() - 160.0),
                     )
                     .on_hover_text("Rename request");
@@ -1770,7 +1771,7 @@ fn render_tree(
                 ] {
                     if ui.button(label).clicked() {
                         *action = Some(a);
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -1886,7 +1887,7 @@ fn render_tree(
                 ] {
                     if ui.button(label).clicked() {
                         *action = Some(a);
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -2310,21 +2311,17 @@ impl RustApiApp {
                     .default_width(600.)
                     .default_height(560.)
                     .show(ctx, |ui| {
-                        crate::ui::widgets::dialog_footer("collection_settings").show_inside(
-                            ui,
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui.button("Save").clicked()
-                                        && self.commit_collection(c.clone())
-                                    {
-                                        self.edit = None;
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        self.edit = None;
-                                    }
-                                });
-                            },
-                        );
+                        crate::ui::widgets::dialog_footer("collection_settings").show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.button("Save").clicked() && self.commit_collection(c.clone())
+                                {
+                                    self.edit = None;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.edit = None;
+                                }
+                            });
+                        });
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -2443,7 +2440,7 @@ impl RustApiApp {
                 ui.horizontal(|ui|{
                     ui.label(format!("{} / 256 session events",events.len()));
                     if ui.button("Clear console").clicked(){self.service.debug.clear();}
-                    if ui.button("Copy redacted events").clicked(){ui.output_mut(|output|output.copied_text=serde_json::to_string_pretty(&serde_json::json!({"schema_version":1,"events":events})).unwrap_or_default());}
+                    if ui.button("Copy redacted events").clicked(){ui.ctx().copy_text(serde_json::to_string_pretty(&serde_json::json!({"schema_version":1,"events":events})).unwrap_or_default());}
                 });
                 ui.label("Filter console");ui.text_edit_singleline(&mut self.debug_filter);
                 ui.small("Session memory only. Network paths, query values, bodies and header values are omitted. Script values use conservative context redaction; encoded/custom data may need review before sharing.");
@@ -2488,7 +2485,7 @@ impl RustApiApp {
                 .collapsible(false)
                 .default_size([600., 400.])
                 .show(ctx, |ui| {
-                    crate::ui::widgets::dialog_footer("globals").show_inside(ui, |ui| {
+                    crate::ui::widgets::dialog_footer("globals").show(ui, |ui| {
                             if ui.button("Save & Close").clicked() {
                                 let _ = self.global_variables.save(&storage::get_app_data_dir());
                                 self.show_globals = false;
@@ -2536,7 +2533,7 @@ impl RustApiApp {
                 .collapsible(false)
                 .default_size([700., 450.])
                 .show(ctx, |ui| {
-                    crate::ui::widgets::dialog_footer("overrides").show_inside(ui, |ui| {
+                    crate::ui::widgets::dialog_footer("overrides").show(ui, |ui| {
                             if ui.button("Close").clicked() {
                                 let _ = self.environment_overrides.save(&storage::get_app_data_dir());
                                 self.show_overrides = false;
@@ -2597,7 +2594,7 @@ impl RustApiApp {
                 .default_width(600.)
                 .default_height(520.)
                 .show(ctx, |ui| {
-                    crate::ui::widgets::dialog_footer("cookies").show_inside(ui, |ui| {
+                    crate::ui::widgets::dialog_footer("cookies").show(ui, |ui| {
                             if ui.button("Close").clicked() {
                                 self.show_cookies = false;
                             }
@@ -2788,7 +2785,7 @@ impl RustApiApp {
                             );
                         });
                         if ui.button("Copy").clicked() {
-                            ui.output_mut(|o| o.copied_text = code);
+                            ui.ctx().copy_text(code);
                         }
                     }
                     if ui.button("Close").clicked() {
@@ -2893,7 +2890,7 @@ impl RustApiApp {
             .default_width(620.)
             .default_height(560.)
             .show(ctx, |ui| {
-                crate::ui::widgets::dialog_footer("environments").show_inside(ui, |ui| {
+                crate::ui::widgets::dialog_footer("environments").show(ui, |ui| {
                     if ui.button("Save all and close").clicked() {
                         let mut good = true;
                         for e in self.environments.clone() {

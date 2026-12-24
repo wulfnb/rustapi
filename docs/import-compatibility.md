@@ -136,7 +136,7 @@ Collection export redacts known sensitive fields including JSON secret keys by d
 embedded in arbitrary text cannot be reliably classified, so review exports before sharing.
 
 Generated cURL targets POSIX shell syntax. Python uses requests; JavaScript uses Fetch
-(Node 20+ for file samples); Rust uses reqwest 0.12 and Tokio. All generators resolve
+(Node 20+ for file samples); Rust uses reqwest 0.13 and Tokio. All generators resolve
 query API keys, variables, supported request-level auth and body modes consistently.
 Resolve inherited auth in its collection context first. OAuth configuration cannot be
 exported as an already acquired token: use explicit Bearer auth for that code sample.
