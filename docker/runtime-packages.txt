@@ -3,7 +3,7 @@ dbus-x11
 fonts-dejavu-core
 libgl1-mesa-dri
 libfontconfig1
-libssl3
+libssl3t64
 libvulkan1
 libwayland-client0
 libx11-xcb1

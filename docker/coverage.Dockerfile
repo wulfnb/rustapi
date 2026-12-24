@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-bookworm
+FROM rust:1.100.1-slim-trixie
 WORKDIR /source
 COPY docker/build-packages.txt docker/coverage-packages.txt /tmp/
 RUN apt-get update \

@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -195,6 +196,36 @@ class PortalTests(unittest.TestCase):
         for processes, output in (([], b""), ([FakeProcess("4")], b"no FileChooser")):
             with self.subTest(processes=processes), self.assertRaises(SystemExit):
                 self.invoke(processes, output)
+
+
+class ScreenTests(unittest.TestCase):
+    def invoke(self, pixels, accepted=bytes(4)):
+        """Runs the check against a VNC server that shows one 2x2 screen per connection."""
+        screens = iter(pixels)
+
+        def connect(address, timeout):
+            self.assertEqual(address, ("127.0.0.1", 5900))
+            greeting = b"RFB 003.008\n" + b"\x01\x01" + accepted
+            setup = struct.pack(">HHB15xI", 2, 2, 32, 4) + b"test"
+            frame = struct.pack(">BxH4Hi", 0, 1, 0, 0, 2, 2, 0) + struct.pack("4I", *next(screens))
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            connection.makefile.return_value = io.BytesIO(greeting + setup + frame)
+            return connection
+
+        with patch("socket.create_connection", side_effect=connect), patch("time.sleep") as sleep:
+            run_script("docker/check-screen.py")
+        return sleep.call_count
+
+    def test_a_drawn_window_passes_even_when_it_takes_a_moment(self):
+        self.assertEqual(self.invoke([(1, 2, 3, 0)]), 0)
+        self.assertEqual(self.invoke([(0, 0, 0, 0), (0, 0, 0, 1), (5, 5, 5, 5)]), 2)
+
+    def test_a_black_screen_and_a_refused_connection_are_errors(self):
+        with self.assertRaises(SystemExit):
+            self.invoke([(0, 0xFF000000, 0xFF000000, 0xFFFFFFFF)] * 20)
+        with self.assertRaises(SystemExit):
+            self.invoke([(1, 1, 1, 1)], accepted=b"\0\0\0\1")
 
 
 class DockerSmokeTests(unittest.TestCase):

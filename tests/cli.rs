@@ -1,5 +1,5 @@
 mod support;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[test]
 fn version_is_available_without_a_display() {
@@ -132,8 +132,8 @@ fn missing_display_returns_a_startup_error_without_hanging() {
             .env_remove("WAYLAND_DISPLAY")
             .env("RUSTAPI_DATA_DIR", profile.path())
             .envs(display.map(|display| ("DISPLAY", display)))
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
         let mut child = command.spawn().unwrap();
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while child.try_wait().unwrap().is_none() {
