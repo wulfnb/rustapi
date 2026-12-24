@@ -97,7 +97,8 @@ enum Action {
     Move(String, String),
     MoveFolder(String, String),
     Reorder(String, Option<String>, String, bool),
-    MoveTo(String, String, String, Option<String>),
+    /// Source collection, request, target collection, target folder, and the sibling to insert before.
+    MoveTo(String, String, String, Option<String>, Option<String>),
 }
 pub struct RustApiApp {
     dialogs: Box<dyn CollectionDialogs>,
@@ -806,9 +807,13 @@ impl RustApiApp {
                     self.commit_collection(c);
                 }
             }
-            Action::MoveTo(source, rid, target, folder) => {
-                self.moving_folder = false;
-                self.move_to(&source, &rid, &target, folder);
+            Action::MoveTo(source, rid, target, folder, before) => {
+                // A drop must not disturb a Move dialog that is open for something else.
+                let dialog = self.move_request.take();
+                let moving_folder = std::mem::replace(&mut self.moving_folder, false);
+                self.move_to(&source, &rid, &target, folder, before);
+                self.move_request = dialog;
+                self.moving_folder = moving_folder;
             }
         }
     }
@@ -1395,6 +1400,7 @@ impl RustApiApp {
                                             rect,
                                             crate::ui::theme::RADIUS_SM,
                                             stroke,
+                                            egui::StrokeKind::Inside,
                                         );
                                         ui.painter().text(
                                             rect.center(),
@@ -1416,6 +1422,7 @@ impl RustApiApp {
                                                     payload.request_id.clone(),
                                                     c.id.clone(),
                                                     None,
+                                                    None,
                                                 ));
                                             }
                                         }
@@ -1435,6 +1442,7 @@ impl RustApiApp {
                                         2.0_f32,
                                         crate::ui::theme::tokens(ui.ctx()).primary,
                                     ),
+                                    egui::StrokeKind::Inside,
                                 );
                             }
                         }
@@ -1449,6 +1457,7 @@ impl RustApiApp {
                                     payload.source_collection_id.clone(),
                                     payload.request_id.clone(),
                                     c.id.clone(),
+                                    None,
                                     None,
                                 ));
                             }
@@ -1642,27 +1651,59 @@ impl RustApiApp {
         self.authorize(ctx);
         self.windows(ctx);
         if let Some(payload) = egui::DragAndDrop::payload::<DragRequestPayload>(ctx) {
-            egui::containers::popup::show_tooltip_at_pointer(
-                ctx,
+            egui::Tooltip::always_open(
+                ctx.clone(),
                 egui::LayerId::new(
                     egui::Order::Tooltip,
-                    egui::Id::new("dnd_request_tooltip_layer"),
+                    egui::Id::unique("dnd_request_tooltip_layer"),
                 ),
-                egui::Id::new("dnd_request_tooltip"),
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(&payload.method)
-                                .monospace()
-                                .color(payload.method_color)
-                                .strong(),
-                        );
-                        ui.label(&payload.request_name);
-                    });
-                },
-            );
+                egui::Id::unique("dnd_request_tooltip"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&payload.method)
+                            .monospace()
+                            .color(payload.method_color)
+                            .strong(),
+                    );
+                    ui.label(&payload.request_name);
+                });
+            });
         }
     }
+}
+/// Adds a request before the given sibling, or last. False means the folder is missing.
+fn place_request(
+    collection: &mut Collection,
+    folder: Option<&str>,
+    request: ApiRequest,
+    before: Option<&str>,
+) -> bool {
+    let (requests, folders, order) = if let Some(id) = folder {
+        let Some(f) = collection.folder_mut(id) else {
+            return false;
+        };
+        (&mut f.requests, &f.folders, &mut f.order)
+    } else {
+        (
+            &mut collection.requests,
+            &collection.folders,
+            &mut collection.order,
+        )
+    };
+    // Drop a position left over from an earlier stay in this parent.
+    order.retain(|id| id != &request.id);
+    if let Some(before) = before {
+        let mut ids = child_order(requests, folders, order);
+        if let Some(index) = ids.iter().position(|id| id == before) {
+            ids.insert(index, request.id.clone());
+            *order = ids;
+        }
+    }
+    requests.push(request);
+    true
 }
 #[allow(clippy::too_many_arguments)] // Recursive tree view carries the parent identity and ordering.
 fn render_tree(
@@ -1676,8 +1717,9 @@ fn render_tree(
     active: Option<&str>,
     action: &mut Option<Action>,
 ) {
-    for id in child_order(requests, folders, order) {
-        if let Some(r) = requests.iter().find(|r| r.id == id) {
+    let siblings = child_order(requests, folders, order);
+    for (index, id) in siblings.iter().enumerate() {
+        if let Some(r) = requests.iter().find(|r| &r.id == id) {
             if !search.is_empty()
                 && !format!("{} {}", r.name, r.url)
                     .to_lowercase()
@@ -1706,22 +1748,38 @@ fn render_tree(
             };
             response.dnd_set_drag_payload(drag_payload);
 
+            // The upper half of a row inserts before it, the lower half after it.
+            let below = ui
+                .ctx()
+                .pointer_interact_pos()
+                .is_some_and(|pos| pos.y > response.rect.center().y);
             if let Some(payload) = response.dnd_hover_payload::<DragRequestPayload>() {
                 if payload.source_collection_id != cid || payload.request_id != r.id {
-                    ui.painter().rect_stroke(
-                        response.rect,
-                        crate::ui::theme::RADIUS_SM,
+                    let y = if below {
+                        response.rect.bottom()
+                    } else {
+                        response.rect.top()
+                    };
+                    ui.painter().hline(
+                        response.rect.x_range(),
+                        y,
                         egui::Stroke::new(2.0_f32, crate::ui::theme::tokens(ui.ctx()).primary),
                     );
                 }
             }
             if let Some(payload) = response.dnd_release_payload::<DragRequestPayload>() {
                 if payload.source_collection_id != cid || payload.request_id != r.id {
+                    let before = if below {
+                        siblings.get(index + 1).cloned()
+                    } else {
+                        Some(r.id.clone())
+                    };
                     *action = Some(Action::MoveTo(
                         payload.source_collection_id.clone(),
                         payload.request_id.clone(),
                         cid.to_string(),
                         parent.map(String::from),
+                        before,
                     ));
                 }
             }
@@ -1775,7 +1833,7 @@ fn render_tree(
                     }
                 }
             });
-        } else if let Some(f) = folders.iter().find(|f| f.id == id) {
+        } else if let Some(f) = folders.iter().find(|f| &f.id == id) {
             let response = egui::CollapsingHeader::new(&f.name)
                 .id_salt(&f.id)
                 .default_open(true)
@@ -1803,6 +1861,7 @@ fn render_tree(
                                 rect,
                                 crate::ui::theme::RADIUS_SM,
                                 egui::Stroke::new(2.0_f32, theme.primary),
+                                egui::StrokeKind::Inside,
                             );
                         }
                         ui.painter().text(
@@ -1825,6 +1884,7 @@ fn render_tree(
                                     payload.request_id.clone(),
                                     cid.to_string(),
                                     Some(f.id.clone()),
+                                    None,
                                 ));
                             }
                         }
@@ -1841,6 +1901,7 @@ fn render_tree(
                         response.header_response.rect,
                         crate::ui::theme::RADIUS_SM,
                         egui::Stroke::new(2.0_f32, crate::ui::theme::tokens(ui.ctx()).primary),
+                        egui::StrokeKind::Inside,
                     );
                 }
             }
@@ -1856,6 +1917,7 @@ fn render_tree(
                         payload.request_id.clone(),
                         cid.to_string(),
                         Some(f.id.clone()),
+                        None,
                     ));
                 }
             }
@@ -2419,7 +2481,7 @@ impl RustApiApp {
                     }
                     if ui.button("Move").clicked() {
                         if let Some(target) = self.move_collection.clone() {
-                            self.move_to(&cid, &rid, &target, self.move_folder.clone());
+                            self.move_to(&cid, &rid, &target, self.move_folder.clone(), None);
                         }
                     }
                     if ui.button("Cancel").clicked() {
@@ -2800,7 +2862,17 @@ impl RustApiApp {
     fn collection_editor_cache(&mut self, c: &Collection) {
         self.edit_draft = Some(c.clone());
     }
-    fn move_to(&mut self, cid: &str, rid: &str, target: &str, folder: Option<String>) {
+    fn move_to(
+        &mut self,
+        cid: &str,
+        rid: &str,
+        target: &str,
+        folder: Option<String>,
+        before: Option<String>,
+    ) {
+        if before.as_deref() == Some(rid) {
+            return;
+        }
         let Some(mut source) = self.collections.iter().find(|c| c.id == cid).cloned() else {
             return;
         };
@@ -2841,12 +2913,9 @@ impl RustApiApp {
             return;
         };
         if cid == target {
-            if let Some(fid) = folder {
-                if let Some(f) = source.folder_mut(&fid) {
-                    f.requests.push(r);
-                }
-            } else {
-                source.requests.push(r);
+            if !place_request(&mut source, folder.as_deref(), r, before.as_deref()) {
+                self.error = Some("Target folder no longer exists".into());
+                return;
             }
             if self.commit_collection(source) {
                 self.move_request = None;
@@ -2859,13 +2928,9 @@ impl RustApiApp {
                 self.error = Some("Target contains this request ID".into());
                 return;
             }
-            if let Some(fid) = folder {
-                let Some(f) = dest.folder_mut(&fid) else {
-                    return;
-                };
-                f.requests.push(r);
-            } else {
-                dest.requests.push(r);
+            if !place_request(&mut dest, folder.as_deref(), r, before.as_deref()) {
+                self.error = Some("Target folder no longer exists".into());
+                return;
             }
             // Save destination first: a failed second write retains a recoverable source copy.
             if self.commit_collection(dest) && self.commit_collection(source) {

@@ -208,6 +208,45 @@ impl<S, F: FnMut(&mut Ui, &mut S)> Harness<S, F> {
         }]);
     }
 
+    /// Presses at `from`, moves in steps like a real mouse, and stops with the button held.
+    pub fn drag_hold(&mut self, from: Rect, to: egui::Pos2) {
+        let start = from.center();
+        self.input(vec![Event::PointerMoved(start)]);
+        self.input(vec![Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }]);
+        for step in 1..=8 {
+            self.input(vec![Event::PointerMoved(
+                start + (to - start) * (step as f32 / 8.0),
+            )]);
+        }
+        self.input(vec![]);
+    }
+
+    pub fn drop_at(&mut self, pos: egui::Pos2) {
+        self.input(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }]);
+        self.refresh();
+    }
+
+    pub fn drag(&mut self, from: Rect, to: egui::Pos2) {
+        self.drag_hold(from, to);
+        self.drop_at(to);
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.nodes()
+            .iter()
+            .any(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+    }
+
     pub fn key(&mut self, key: egui::Key) {
         self.input(vec![Event::Key {
             key,

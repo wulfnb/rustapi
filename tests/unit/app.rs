@@ -558,7 +558,7 @@ fn curl_import_into_open_collection_opens_first_request() {
     req.url = "https://existing.test".into();
     app.tab_manager.open_tab(req, Some(cid.clone()));
 
-    let mut h = Harness::new(app, |ctx, app| app.render(ctx));
+    let mut h = Harness::new(app, |ui, app| app.render(ui));
     h.click("Import");
     assert!(h.state.show_import);
     assert_eq!(h.state.import_collection.as_deref(), Some(cid.as_str()));
@@ -593,12 +593,13 @@ fn curl_import_into_open_collection_opens_first_request() {
 #[test]
 fn curl_import_targeting_new_collection_creates_and_opens_request() {
     let _profile = Profile::new();
-    let mut app = RustApiApp::default();
-    app.show_import = true;
-    app.import_collection = None;
-    app.import_text = "curl https://httpbin.test/get".into();
+    let app = RustApiApp {
+        show_import: true,
+        import_text: "curl https://httpbin.test/get".into(),
+        ..Default::default()
+    };
 
-    let mut h = Harness::new(app, |ctx, app| app.render(ctx));
+    let mut h = Harness::new(app, |ui, app| app.render(ui));
     h.click("Import cURL");
 
     assert!(!h.state.show_import);
@@ -635,7 +636,7 @@ fn curl_import_targeting_folder_places_and_opens_request() {
     app.import_folder = Some(fid.clone());
     app.import_text = "curl https://httpbin.test/folder-target".into();
 
-    let mut h = Harness::new(app, |ctx, app| app.render(ctx));
+    let mut h = Harness::new(app, |ui, app| app.render(ui));
     h.click("Import cURL");
 
     assert!(!h.state.show_import);
@@ -680,6 +681,7 @@ fn drag_and_drop_move_request_between_collections() {
         rid.clone(),
         cid2.clone(),
         None,
+        None,
     ));
 
     assert_eq!(app.collections[0].requests.len(), 0);
@@ -715,10 +717,293 @@ fn drag_and_drop_move_request_into_target_collection_folder() {
         rid.clone(),
         cid2.clone(),
         Some(fid.clone()),
+        None,
     ));
 
     assert_eq!(app.collections[0].requests.len(), 0);
     assert_eq!(app.collections[1].requests.len(), 0);
     assert_eq!(app.collections[1].folders[0].requests.len(), 1);
     assert_eq!(app.collections[1].folders[0].requests[0].id, rid);
+}
+
+/// Two saved collections: "Source" with requests A, B, C and "Target" with X and folder "Box".
+fn app_for_dragging() -> RustApiApp {
+    let mut app = RustApiApp::default();
+    let mut source = Collection::new("Source");
+    source.requests = ["Alpha", "Bravo", "Charlie"].map(ApiRequest::new).into();
+    let mut target = Collection::new("Target");
+    target.requests.push(ApiRequest::new("Xray"));
+    target.folders.push(rustapi::models::Folder::new("Box"));
+    assert!(app.commit_collection(source));
+    assert!(app.commit_collection(target));
+    app
+}
+
+fn names(c: &Collection) -> Vec<String> {
+    child_order(&c.requests, &c.folders, &c.order)
+        .iter()
+        .map(|id| {
+            c.requests
+                .iter()
+                .find(|r| &r.id == id)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| "[folder]".into())
+        })
+        .collect()
+}
+
+fn above(rect: egui::Rect) -> egui::Pos2 {
+    egui::pos2(rect.center().x, rect.top() + 3.0)
+}
+
+fn below(rect: egui::Rect) -> egui::Pos2 {
+    egui::pos2(rect.center().x, rect.bottom() - 3.0)
+}
+
+#[test]
+fn mouse_drag_reorders_requests_above_and_below_a_row() {
+    let _profile = Profile::new();
+    let mut h = Harness::new(app_for_dragging(), |ui, app| app.render(ui));
+    h.drag(
+        h.rect_n("GET  Charlie", 0),
+        above(h.rect_n("GET  Alpha", 0)),
+    );
+    assert_eq!(
+        names(&h.state.collections[0]),
+        ["Charlie", "Alpha", "Bravo"]
+    );
+    h.drag(
+        h.rect_n("GET  Charlie", 0),
+        below(h.rect_n("GET  Bravo", 0)),
+    );
+    assert_eq!(
+        names(&h.state.collections[0]),
+        ["Alpha", "Bravo", "Charlie"]
+    );
+    // Onto the lower half of the row just above: it is already there.
+    h.drag(h.rect_n("GET  Bravo", 0), below(h.rect_n("GET  Alpha", 0)));
+    assert_eq!(
+        names(&h.state.collections[0]),
+        ["Alpha", "Bravo", "Charlie"]
+    );
+    assert!(h.state.error.is_none());
+    // The order is saved, not only shown.
+    let saved = storage::load_all_collections();
+    let source = saved.iter().find(|c| c.name == "Source").unwrap();
+    assert_eq!(names(source), ["Alpha", "Bravo", "Charlie"]);
+}
+
+#[test]
+fn mouse_drag_moves_requests_to_the_shown_place_in_another_collection() {
+    let _profile = Profile::new();
+    let mut app = app_for_dragging();
+    let alpha = app.collections[0].requests[0].clone();
+    let source = app.collections[0].id.clone();
+    let target = app.collections[1].id.clone();
+    app.tab_manager.open_tab(alpha, Some(source));
+    let mut h = Harness::new(app, |ui, app| app.render(ui));
+
+    h.drag(h.rect_n("GET  Alpha", 0), above(h.rect_n("GET  Xray", 0)));
+    assert_eq!(names(&h.state.collections[0]), ["Bravo", "Charlie"]);
+    assert_eq!(
+        names(&h.state.collections[1]),
+        ["Alpha", "Xray", "[folder]"]
+    );
+    assert_eq!(
+        h.state.tab_manager.tabs[0].collection_id.as_deref(),
+        Some(target.as_str())
+    );
+
+    // Last request row before a folder: below it means before the folder.
+    h.drag(h.rect_n("GET  Bravo", 0), below(h.rect_n("GET  Xray", 0)));
+    assert_eq!(
+        names(&h.state.collections[1]),
+        ["Alpha", "Xray", "Bravo", "[folder]"]
+    );
+}
+
+#[test]
+fn mouse_drag_onto_folder_and_collection_headers_and_empty_areas() {
+    let _profile = Profile::new();
+    let mut h = Harness::new(app_for_dragging(), |ui, app| app.render(ui));
+    h.drag(h.rect_n("GET  Alpha", 0), h.rect_n("Box", 0).center());
+    assert_eq!(h.state.collections[1].folders[0].requests[0].name, "Alpha");
+    h.drag(h.rect_n("GET  Alpha", 0), h.rect_n("Source", 0).center());
+    assert!(h.state.collections[1].folders[0].requests.is_empty());
+    assert_eq!(
+        names(&h.state.collections[0]),
+        ["Bravo", "Charlie", "Alpha"]
+    );
+
+    // The "Empty folder" area is the line under the folder's header.
+    let header = h.rect_n("Box", 0);
+    h.drag(
+        h.rect_n("GET  Bravo", 0),
+        egui::pos2(header.center().x, header.bottom() + 12.0),
+    );
+    assert_eq!(h.state.collections[1].folders[0].requests[0].name, "Bravo");
+
+    let empty = Collection::new("Vacant");
+    assert!(h.state.commit_collection(empty));
+    h.refresh();
+    let header = h.rect_n("Vacant", 0);
+    h.drag(
+        h.rect_n("GET  Charlie", 0),
+        egui::pos2(header.center().x, header.bottom() + 14.0),
+    );
+    assert_eq!(names(&h.state.collections[2]), ["Charlie"]);
+    assert!(h.state.error.is_none());
+}
+
+#[test]
+fn drag_shows_the_request_at_the_pointer_and_escape_or_outside_drop_cancels() {
+    let _profile = Profile::new();
+    let mut h = Harness::new(app_for_dragging(), |ui, app| app.render(ui));
+    let over = above(h.rect_n("GET  Xray", 0));
+    assert!(!h.has("Alpha"));
+    h.drag_hold(h.rect_n("GET  Alpha", 0), over);
+    assert!(
+        h.has("Alpha"),
+        "The dragged request is named at the pointer"
+    );
+    h.key(egui::Key::Escape);
+    h.drop_at(over);
+    assert!(!h.has("Alpha"));
+    h.drag(h.rect_n("GET  Alpha", 0), egui::pos2(1200.0, 1200.0));
+    assert_eq!(
+        names(&h.state.collections[0]),
+        ["Alpha", "Bravo", "Charlie"]
+    );
+    assert_eq!(names(&h.state.collections[1]), ["Xray", "[folder]"]);
+    // A plain click still opens the request.
+    h.click("GET  Alpha");
+    assert_eq!(
+        h.state.tab_manager.active_tab().unwrap().request.name,
+        "Alpha"
+    );
+}
+
+#[test]
+fn failed_moves_keep_the_request_and_drops_leave_an_open_move_dialog_alone() {
+    let _profile = Profile::new();
+    let mut app = app_for_dragging();
+    let source = app.collections[0].id.clone();
+    let target = app.collections[1].id.clone();
+    let rid = app.collections[0].requests[0].id.clone();
+    for destination in [&source, &target] {
+        app.error = None;
+        app.action(Action::MoveTo(
+            source.clone(),
+            rid.clone(),
+            destination.clone(),
+            Some("deleted-folder".into()),
+            None,
+        ));
+        assert!(app.error.as_ref().unwrap().contains("no longer exists"));
+        assert!(app.collections[0].request(&rid).is_some());
+        assert_eq!(app.collections[1].requests.len(), 1);
+    }
+
+    // The same request ID already in the target is refused.
+    let twin = app.collections[0].requests[0].clone();
+    let mut copy = app.collections[1].clone();
+    copy.requests.push(twin);
+    assert!(app.commit_collection(copy));
+    app.action(Action::MoveTo(
+        source.clone(),
+        rid.clone(),
+        target.clone(),
+        None,
+        None,
+    ));
+    assert!(app.error.as_ref().unwrap().contains("this request ID"));
+    assert!(app.collections[0].request(&rid).is_some());
+
+    let folder = app.collections[1].folders[0].id.clone();
+    app.action(Action::MoveFolder(target.clone(), folder.clone()));
+    let other = app.collections[0].requests[1].id.clone();
+    app.action(Action::MoveTo(source, other, target.clone(), None, None));
+    assert_eq!(app.move_request, Some((target, folder)));
+    assert!(app.moving_folder);
+}
+
+#[test]
+fn a_request_that_returns_to_a_collection_goes_last_not_to_its_old_place() {
+    let _profile = Profile::new();
+    let mut app = app_for_dragging();
+    let source = app.collections[0].id.clone();
+    let target = app.collections[1].id.clone();
+    let mut c = app.collections[0].clone();
+    c.order = c.requests.iter().map(|r| r.id.clone()).collect();
+    let rid = c.requests[0].id.clone();
+    assert!(app.commit_collection(c));
+    for (from, to) in [(&source, &target), (&target, &source)] {
+        app.action(Action::MoveTo(
+            from.clone(),
+            rid.clone(),
+            to.clone(),
+            None,
+            None,
+        ));
+    }
+    assert_eq!(names(&app.collections[0]), ["Bravo", "Charlie", "Alpha"]);
+}
+
+#[test]
+fn invalid_curl_import_keeps_the_text_and_creates_nothing() {
+    let _profile = Profile::new();
+    let mut h = Harness::new(
+        RustApiApp {
+            show_import: true,
+            ..Default::default()
+        },
+        |ui, app| app.render(ui),
+    );
+    for text in ["wget https://a.test", "curl --unknown https://a.test"] {
+        h.state.error = None;
+        h.state.import_text = text.into();
+        h.state.import_curl_command();
+        assert!(h.state.error.is_some());
+        assert!(h.state.show_import);
+        assert_eq!(h.state.import_text, text);
+        assert!(h.state.collections.is_empty());
+        assert!(h.state.tab_manager.tabs.is_empty());
+    }
+}
+
+#[test]
+fn every_tool_window_closes_from_its_title_bar() {
+    let _profile = Profile::new();
+    type Flag = fn(&mut RustApiApp) -> &mut bool;
+    let windows: [(&str, Flag); 17] = [
+        ("history", |a| &mut a.show_history),
+        ("environments", |a| &mut a.show_environments),
+        ("import", |a| &mut a.show_import),
+        ("new collection", |a| &mut a.show_new_collection),
+        ("runner", |a| &mut a.show_runner),
+        ("vault", |a| &mut a.show_vault),
+        ("debug", |a| &mut a.show_debug),
+        ("inspector", |a| &mut a.show_inspector),
+        ("cookies", |a| &mut a.show_cookies),
+        ("code", |a| &mut a.show_code),
+        ("globals", |a| &mut a.show_globals),
+        ("overrides", |a| &mut a.show_overrides),
+        ("documents", |a| &mut a.documents.open),
+        ("api tools", |a| &mut a.api_tools.open),
+        ("protocols", |a| &mut a.protocol_console.open),
+        ("flows", |a| &mut a.flow_editor.open),
+        ("platform", |a| &mut a.platform_tools.open),
+    ];
+    let mut app = app_with_collection();
+    app.tab_manager.open_tab(ApiRequest::new("Open"), None);
+    let mut h = Harness::new(app, |ui, app| app.render(ui));
+    for (name, flag) in windows {
+        *flag(&mut h.state) = true;
+        h.refresh();
+        assert!(h.has("Close window"), "{name} has no close button");
+        h.click("Close window");
+        h.refresh();
+        assert!(!*flag(&mut h.state), "{name} stayed open");
+        assert!(!h.has("Close window"), "{name} is still drawn");
+    }
 }

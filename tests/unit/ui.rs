@@ -469,3 +469,216 @@ fn every_symbol_in_the_ui_source_has_a_bundled_glyph() {
         .collect();
     assert!(missing.is_empty(), "No bundled glyph for {missing:?}");
 }
+
+#[test]
+fn header_and_variable_suggestions_match_prefix_scope_and_references() {
+    use super::autocomplete::*;
+    assert_eq!(suggest_headers("  ").len(), 8);
+    assert_eq!(suggest_headers(" content-t"), ["Content-Type"]);
+    assert!(suggest_headers("missing").is_empty());
+    let one = |name: &str| [(name.to_string(), "value".to_string())].into();
+    let vars = rustapi::variables::Variables {
+        global: one("api_global"),
+        collection: one("api_collection"),
+        environment: one("api_environment"),
+        local_overrides: one("api_override"),
+        data: one("api_data"),
+        local: one("api_local"),
+        secrets: one("api_secret"),
+    };
+    let found: Vec<_> = suggest_variables("{{API_", &vars);
+    assert_eq!(
+        found
+            .iter()
+            .map(|(name, scope)| (name.as_str(), *scope))
+            .collect::<Vec<_>>(),
+        [
+            ("vault:api_secret", "Vault"),
+            ("api_local", "Local"),
+            ("api_data", "Iteration"),
+            ("api_override", "Environment (local override)"),
+            ("api_environment", "Environment"),
+            ("api_collection", "Collection/Folder"),
+            ("api_global", "Global"),
+        ]
+    );
+    assert_eq!(
+        suggest_variables("$rand", &vars).len(),
+        DYNAMIC_VARIABLES
+            .iter()
+            .filter(|v| v.starts_with("$random"))
+            .count()
+    );
+    assert_eq!(
+        suggest_variables("", &vars).len(),
+        7 + DYNAMIC_VARIABLES.len()
+    );
+    assert_eq!(
+        extract_variables("{{a}}/{{ b }}?x={{a}}&y={{}}&z={{open"),
+        ["a", "b"]
+    );
+    assert!(extract_variables("plain } text").is_empty());
+}
+
+#[test]
+fn variable_palette_inserts_the_clicked_variable() {
+    let mut vars = rustapi::variables::Variables::default();
+    vars.collection.insert("host".into(), "example.test".into());
+    let mut h = Harness::new(
+        String::from("https://"),
+        |ui: &mut egui::Ui, text: &mut String| {
+            super::autocomplete::render_variable_palette(ui, &vars, text)
+        },
+    );
+    h.click("Variable Palette ({{...}})");
+    h.refresh();
+    h.click("{{host}}");
+    h.click("{{$uuid}}");
+    assert_eq!(h.state, "https://{{host}}{{$uuid}}");
+}
+
+#[test]
+fn saved_examples_capture_redact_try_duplicate_edit_and_delete() {
+    let response = ApiResponse {
+        status: 201,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: r#"{"id":1}"#.into(),
+        ..Default::default()
+    };
+    let mut request = ApiRequest::new("Create");
+    request.url = "https://example.test/items".into();
+    request
+        .headers
+        .push(KeyValue::new("Authorization", "private-token"));
+    let mut h = Harness::new(
+        (request, Some(response), None::<RequestExample>),
+        |ui: &mut egui::Ui, s: &mut (ApiRequest, Option<ApiResponse>, Option<RequestExample>)| {
+            if let Some(example) = super::examples::render_examples(ui, &mut s.0, s.1.as_ref()) {
+                s.2 = Some(example);
+            }
+        },
+    );
+    h.click("Saved examples (0)");
+    h.refresh();
+    h.click("Save response as example");
+    assert_eq!(h.state.0.examples.len(), 1);
+    let saved = serde_json::to_string(&h.state.0.examples).unwrap();
+    assert!(!saved.contains("private-token"));
+    assert_eq!(h.state.0.examples[0].response.status, 201);
+
+    h.refresh();
+    h.click("Create 201");
+    h.refresh();
+    h.click("Try");
+    assert_eq!(
+        h.state.2.as_ref().unwrap().request.url,
+        "https://example.test/items"
+    );
+    h.click("Add response header");
+    assert_eq!(h.state.0.examples[0].response.headers.len(), 2);
+    h.refresh();
+    h.click_n("Remove header", 1);
+    assert_eq!(h.state.0.examples[0].response.headers.len(), 1);
+    h.click("Duplicate example");
+    assert_eq!(h.state.0.examples[1].name, "Create 201 (copy)");
+    assert_ne!(h.state.0.examples[0].id, h.state.0.examples[1].id);
+    h.click("Delete example");
+    assert_eq!(h.state.0.examples.len(), 1);
+    assert_eq!(h.state.0.examples[0].name, "Create 201 (copy)");
+
+    // A failed response cannot become an example.
+    h.state.1.as_mut().unwrap().error = Some("Connection refused".into());
+    h.refresh();
+    h.click("Save response as example");
+    assert_eq!(h.state.0.examples.len(), 1);
+}
+
+#[test]
+fn auth_editor_edits_signing_and_password_fields() {
+    let mut h = Harness::new(
+        AuthConfig::default(),
+        |ui: &mut egui::Ui, state: &mut AuthConfig| {
+            super::auth_editor::render_auth_editor(ui, state)
+        },
+    );
+    h.state.auth_type = AuthType::Jwt;
+    h.combo(1);
+    h.click("HS512");
+    assert_eq!(h.state.jwt.algorithm, "HS512");
+
+    h.state.auth_type = AuthType::OAuth2;
+    h.combo(1);
+    h.click("Authorization code + PKCE");
+    assert_eq!(h.state.oauth.grant, "authorization_code");
+    h.refresh();
+    h.click("Keep tokens in the encrypted local vault");
+    assert!(h.state.oauth.persist_tokens);
+    h.refresh();
+    h.click("Authorize in browser (PKCE)");
+    assert!(h.state.oauth.authorization_requested);
+
+    h.state.auth_type = AuthType::Digest;
+    h.refresh();
+    h.edit(Role::TextInput, 0, "ada");
+    assert_eq!(h.state.basic_username, "ada");
+
+    for (kind, text) in [
+        (
+            AuthType::Unsupported,
+            "Choose a supported authentication type before sending.",
+        ),
+        (AuthType::AwsSigV4, "Region"),
+        (
+            AuthType::Inherit,
+            "Use the nearest folder or collection authentication.",
+        ),
+        (AuthType::None, "No authentication configured."),
+    ] {
+        h.state.auth_type = kind;
+        h.refresh();
+        assert!(h.has(text), "{text}");
+    }
+}
+
+#[test]
+fn response_preview_handles_images_trees_markup_and_oversized_input() {
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let response = |mime: &str, body: &str, raw: Vec<u8>| ApiResponse {
+        status: 200,
+        headers: vec![("CONTENT-TYPE".into(), mime.into())],
+        body: body.into(),
+        raw_body: raw,
+        ..Default::default()
+    };
+    let mut h = Harness::new(
+        response("image/png", "", png.into_inner()),
+        |ui: &mut egui::Ui, r: &mut ApiResponse| {
+            super::response_detail::render_response_preview(ui, r)
+        },
+    );
+    assert!(!h.has("Preview supports PNG and JPEG images"));
+    h.state = response("image/png", "not an image", vec![]);
+    h.refresh();
+    assert!(h.has("Preview supports PNG and JPEG images"));
+    h.state = response("image/png", "", vec![0; 8 * 1024 * 1024 + 1]);
+    h.refresh();
+    assert!(h.has("Image preview input exceeds 8 MiB. Download the full response."));
+    // JSON is recognised from the body even when the server labels it as text.
+    h.state = response("text/plain", r#" [{"a":1},2]"#, vec![]);
+    h.refresh();
+    assert!(h.has("$ [ 2 items ]"));
+    h.state = response("application/json", "{broken", vec![]);
+    h.refresh();
+    assert!(h.nodes().iter().any(|(_, n)| n
+        .label()
+        .or(n.value())
+        .is_some_and(|t| t.starts_with("Preview is not complete valid JSON"))));
+    for mime in ["text/html", "application/xml", "text/plain"] {
+        h.state = response(mime, &"<b>x</b>\n".repeat(10_000), vec![]);
+        h.refresh();
+        assert!(h.has("Syntax view limited to 64 KiB; use Raw or Download for more data."));
+    }
+}
