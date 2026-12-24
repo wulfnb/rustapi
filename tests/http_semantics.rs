@@ -93,3 +93,21 @@ fn single_valued_headers_and_header_control_characters_are_rejected() {
     };
     assert!(effective_headers(&request).is_err());
 }
+
+#[test]
+fn non_ascii_header_values_reach_the_server_as_utf8() {
+    let server = support::Server::new(1, |_, _| support::Reply::json("{}"));
+    let request = ApiRequest {
+        url: server.url.clone(),
+        headers: vec![KeyValue::new("X-Name", "テスト café")],
+        ..Default::default()
+    };
+    let response = HttpService::default().execute(&request, &Default::default());
+    assert_eq!(response.status, 200, "{:?}", response.error);
+    let requests = server.finish();
+    assert!(
+        requests[0].head.contains("テスト café"),
+        "{}",
+        requests[0].head
+    );
+}

@@ -136,9 +136,10 @@ mod tests {
         );
         let mut open = true;
         for _ in 0..2 {
-            let _ = ctx.run(Default::default(), |ctx| {
-                assert!(render_history_panel(ctx, &mut open, &history).is_none());
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                assert!(render_history_panel(ui.ctx(), &mut open, &history).is_none());
             });
+            output.textures_delta.clear();
         }
         assert!(open);
     }

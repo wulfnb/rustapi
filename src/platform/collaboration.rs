@@ -4,7 +4,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -40,7 +39,7 @@ impl User {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             role,
-            token_hash: format!("{:x}", Sha256::digest(token.as_bytes())),
+            token_hash: crate::utils::sha256_hex(&token),
             expires_at: Some(chrono::Utc::now() + chrono::Duration::days(days as i64)),
         };
         Ok((user, token))
@@ -215,7 +214,7 @@ fn handle(root: &Path, config: &Config, request: Request) -> Response {
         .get("authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .and_then(|token| {
-            let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+            let hash = crate::utils::sha256_hex(token);
             config.users.iter().find(|user| {
                 use subtle::ConstantTimeEq;
                 user.token_hash.as_bytes().ct_eq(hash.as_bytes()).into()

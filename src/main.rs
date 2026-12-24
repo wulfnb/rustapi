@@ -86,14 +86,14 @@ struct DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.inner.update(ctx, frame);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.inner.ui(ui, frame);
         if let Some(frames) = &mut self.smoke_frames {
             *frames += 1;
             if *frames >= 3 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            ctx.request_repaint();
+            ui.ctx().request_repaint();
         }
     }
 

@@ -233,7 +233,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo test --locked --doc
 cargo build --locked --examples
-python -m pip install requests==2.32.5
+python -m pip install requests==2.34.2
 python scripts/codegen-smoke.py target/debug
 python scripts/desktop-smoke.py target/debug/rustapi
 ```

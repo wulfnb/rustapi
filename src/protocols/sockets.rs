@@ -75,7 +75,7 @@ pub(super) async fn run(
         );
         handshake.headers_mut().append(
             tokio_tungstenite::tungstenite::http::header::HeaderName::from_bytes(key.as_bytes())?,
-            value.parse()?,
+            crate::utils::header_value(&value)?,
         );
     }
     if request.settings.use_cookies && !handshake.headers().contains_key("cookie") {

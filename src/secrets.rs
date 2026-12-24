@@ -1,7 +1,7 @@
 //! Password-unlocked encrypted local vault. No key or plaintext is written to disk.
 use aes_gcm::{
     aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
+    Aes256Gcm,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,16 +24,18 @@ fn key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
         .map_err(|_| anyhow::anyhow!("Deriving vault key failed"))?;
     Ok(key)
 }
+fn nonce_from(bytes: &[u8]) -> Result<aes_gcm::Nonce<aes_gcm::aead::consts::U12>> {
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid vault nonce"))
+}
 pub fn save(path: &Path, password: &str, secrets: &BTreeMap<String, String>) -> Result<()> {
     let salt = uuid::Uuid::new_v4().as_bytes().to_vec();
     let nonce = uuid::Uuid::new_v4().as_bytes()[..12].to_vec();
     let cipher = Aes256Gcm::new_from_slice(&key(password, &salt)?)
         .map_err(|_| anyhow::anyhow!("Invalid vault key"))?;
     let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            serde_json::to_vec(secrets)?.as_ref(),
-        )
+        .encrypt(&nonce_from(&nonce)?, serde_json::to_vec(secrets)?.as_ref())
         .map_err(|_| anyhow::anyhow!("Encrypting vault failed"))?;
     crate::workspace::atomic_write(
         path,
@@ -57,7 +59,7 @@ pub fn load(path: &Path, password: &str) -> Result<BTreeMap<String, String>> {
     let cipher = Aes256Gcm::new_from_slice(&key(password, &e.salt)?)
         .map_err(|_| anyhow::anyhow!("Invalid vault key"))?;
     let data = cipher
-        .decrypt(Nonce::from_slice(&e.nonce), e.ciphertext.as_ref())
+        .decrypt(&nonce_from(&e.nonce)?, e.ciphertext.as_ref())
         .map_err(|_| anyhow::anyhow!("Vault password incorrect or file damaged"))?;
     serde_json::from_slice(&data).context("Decode vault")
 }

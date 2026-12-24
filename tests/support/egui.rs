@@ -1,4 +1,4 @@
-use egui::{accesskit, pos2, vec2, Context, Event, Modifiers, PointerButton, RawInput, Rect};
+use egui::{accesskit, pos2, vec2, Context, Event, Modifiers, PointerButton, RawInput, Rect, Ui};
 use std::sync::{Mutex, MutexGuard};
 
 static PROFILE_LOCK: Mutex<()> = Mutex::new(());
@@ -35,11 +35,11 @@ pub struct Harness<S, F> {
     frame: u64,
 }
 
-impl<S, F: FnMut(&Context, &mut S)> Harness<S, F> {
+impl<S, F: FnMut(&mut Ui, &mut S)> Harness<S, F> {
     pub fn new(state: S, draw: F) -> Self {
         let ctx = Context::default();
         ctx.enable_accesskit();
-        ctx.style_mut(|s| s.animation_time = 0.0);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let mut harness = Self {
             state,
             ctx,
@@ -53,21 +53,36 @@ impl<S, F: FnMut(&Context, &mut S)> Harness<S, F> {
 
     pub fn input(&mut self, events: Vec<Event>) {
         self.frame += 1;
-        self.output = self.ctx.run(
+        self.output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1800.0, 1600.0))),
                 time: Some(self.frame as f64 / 60.0),
                 events,
                 ..Default::default()
             },
-            |ctx| (self.draw)(ctx, &mut self.state),
+            |ui| (self.draw)(ui, &mut self.state),
         );
+        // No renderer here; egui panics if texture updates are dropped unhandled.
+        self.output.textures_delta.clear();
     }
 
     pub fn refresh(&mut self) {
         for _ in 0..3 {
             self.input(vec![]);
         }
+    }
+
+    /// Text copied to the clipboard during the last frame.
+    pub fn copied_text(&self) -> &str {
+        self.output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     pub fn nodes(&self) -> &[(accesskit::NodeId, accesskit::Node)] {
@@ -116,15 +131,16 @@ impl<S, F: FnMut(&Context, &mut S)> Harness<S, F> {
 
     pub fn tool_click(&mut self, window: &str, name: &str) {
         self.refresh();
-        let area = self
-            .ctx
-            .memory(|m| m.area_rect(egui::Id::new(window)))
-            .unwrap();
+        // The same derivation as egui::Window::new, which hashes the title's atoms.
+        let id = egui::Id::unique(egui::IntoAtoms::into_atoms(window).text());
+        let area = self.ctx.memory(|m| m.area_rect(id)).unwrap();
         let pos = egui::pos2(area.right() - 35.0, area.center().y);
         self.input(vec![
             Event::PointerMoved(pos),
             Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
                 delta: vec2(0.0, 10000.0),
                 modifiers: Modifiers::default(),
             },
@@ -146,6 +162,8 @@ impl<S, F: FnMut(&Context, &mut S)> Harness<S, F> {
                 Event::PointerMoved(pos),
                 Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     delta: vec2(0.0, -200.0),
                     modifiers: Modifiers::default(),
                 },

@@ -9,8 +9,8 @@ fn request_editor_switches_tabs_body_types_and_edits_rows() {
     let state = (ApiRequest::default(), RequestTab::Params, false);
     let mut h = Harness::new(
         state,
-        |ctx: &egui::Context, state: &mut (ApiRequest, RequestTab, bool)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, state: &mut (ApiRequest, RequestTab, bool)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_request_editor(ui, &mut state.0, &mut state.1, &mut state.2, true)
             });
         },
@@ -49,9 +49,9 @@ fn request_editor_switches_tabs_body_types_and_edits_rows() {
 fn auth_editor_selects_every_auth_type_and_api_key_location() {
     let mut h = Harness::new(
         AuthConfig::default(),
-        |ctx: &egui::Context, state: &mut AuthConfig| {
+        |ui: &mut egui::Ui, state: &mut AuthConfig| {
             egui::CentralPanel::default()
-                .show(ctx, |ui| super::auth_editor::render_auth_editor(ui, state));
+                .show(ui, |ui| super::auth_editor::render_auth_editor(ui, state));
         },
     );
     for kind in [
@@ -84,8 +84,8 @@ fn auth_editor_selects_every_auth_type_and_api_key_location() {
 fn url_bar_selects_methods_sends_on_enter_and_disables_loading_button() {
     let mut h = Harness::new(
         (ApiRequest::default(), false, false, false),
-        |ctx: &egui::Context, s: &mut (ApiRequest, bool, bool, bool)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (ApiRequest, bool, bool, bool)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_url_bar(ui, &mut s.0, s.1, &mut s.2, &mut s.3)
             });
         },
@@ -124,8 +124,8 @@ fn url_bar_selects_methods_sends_on_enter_and_disables_loading_button() {
 fn response_viewer_handles_empty_loading_error_headers_and_copy() {
     let mut h = Harness::new(
         (None, false, ResponseTab::Body, true, String::new()),
-        |ctx: &egui::Context, s: &mut (Option<ApiResponse>, bool, ResponseTab, bool, String)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (Option<ApiResponse>, bool, ResponseTab, bool, String)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_response_viewer(ui, s.0.as_ref(), s.1, &mut s.2, &mut s.3, &mut s.4)
             });
         },
@@ -151,7 +151,7 @@ fn response_viewer_handles_empty_loading_error_headers_and_copy() {
         h.refresh();
     }
     h.click("📋 Copy");
-    assert_eq!(h.output.platform_output.copied_text, "{\"ok\":true}");
+    assert_eq!(h.copied_text(), "{\"ok\":true}");
     h.click("Headers");
     assert_eq!(h.state.2, ResponseTab::Headers);
     h.refresh();
@@ -181,8 +181,8 @@ fn history_panel_loads_and_clears_entries() {
     );
     let mut h = Harness::new(
         (true, history, Vec::new()),
-        |ctx: &egui::Context, s: &mut (bool, RequestHistory, Vec<HistoryAction>)| {
-            if let Some(action) = render_history_panel(ctx, &mut s.0, &s.1) {
+        |ui: &mut egui::Ui, s: &mut (bool, RequestHistory, Vec<HistoryAction>)| {
+            if let Some(action) = render_history_panel(ui.ctx(), &mut s.0, &s.1) {
                 s.2.push(action);
             }
         },
@@ -216,8 +216,8 @@ fn description_controls_edit_content_without_discarding_import_metadata() {
     };
     let mut h = Harness::new(
         (request, RequestTab::Description, false),
-        |ctx: &egui::Context, s: &mut (ApiRequest, RequestTab, bool)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (ApiRequest, RequestTab, bool)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_request_editor(ui, &mut s.0, &mut s.1, &mut s.2, true)
             });
         },
@@ -239,8 +239,8 @@ fn bulk_editor_is_atomic_and_keeps_separate_context_drafts() {
     let row = KeyValue::new("X-Old", "original");
     let mut h = Harness::new(
         ("first".to_owned(), vec![row]),
-        |ctx: &egui::Context, s: &mut (String, Vec<KeyValue>)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (String, Vec<KeyValue>)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 ui.push_id(&s.0, |ui| render_bulk_rows(ui, &mut s.1));
             });
         },
@@ -279,12 +279,9 @@ fn header_preset_ui_persists_and_replaces_headers() {
     let _profile = Profile::new();
     let mut row = KeyValue::new("Accept", "application/json");
     row.description = "Retained metadata".into();
-    let mut h = Harness::new(
-        vec![row],
-        |ctx: &egui::Context, rows: &mut Vec<KeyValue>| {
-            egui::CentralPanel::default().show(ctx, |ui| render_header_presets(ui, rows));
-        },
-    );
+    let mut h = Harness::new(vec![row], |ui: &mut egui::Ui, rows: &mut Vec<KeyValue>| {
+        egui::CentralPanel::default().show(ui, |ui| render_header_presets(ui, rows));
+    });
     h.click("Header presets");
     h.edit(egui::accesskit::Role::TextInput, 0, "JSON headers");
     h.click("Save headers as preset");
@@ -324,8 +321,8 @@ fn variable_inspector_masks_secret_aliases_and_shows_resolution_errors() {
         }],
         ..Default::default()
     };
-    let mut h = Harness::new(false, |ctx: &egui::Context, reveal: &mut bool| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut h = Harness::new(false, |ui: &mut egui::Ui, reveal: &mut bool| {
+        egui::CentralPanel::default().show(ui, |ui| {
             render_variable_inspector(ui, &vars, Default::default(), Some(&env), *reveal)
         });
     });
@@ -357,8 +354,8 @@ fn response_tree_pointer_raw_timing_and_inert_preview_controls() {
     };
     let mut h = Harness::new(
         (ResponseTab::Body, true, String::new()),
-        |ctx: &egui::Context, s: &mut (ResponseTab, bool, String)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (ResponseTab, bool, String)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_response_viewer(ui, Some(&response), false, &mut s.0, &mut s.1, &mut s.2)
             });
         },
@@ -389,8 +386,8 @@ fn response_image_decoder_preserves_pixels_and_enforces_preview_limits() {
         .write_to(&mut bytes, image::ImageFormat::Png)
         .unwrap();
     let image = decode_response_image(bytes.get_ref()).unwrap();
-    assert_eq!(image.size, [1, 1]);
-    assert_eq!(image.pixels[0], egui::Color32::RED);
+    assert_eq!(image.resolution(), [1, 1]);
+    assert_eq!(image.pixels()[0], egui::Color32::RED);
     assert!(decode_response_image(b"<html><script>bad()</script></html>").is_err());
     assert!(decode_response_image(&vec![0; 8 * 1024 * 1024 + 1]).is_err());
     let source = image::RgbaImage::new(4097, 1);
@@ -409,8 +406,8 @@ fn schema_assertion_editor_selects_schema_and_accepts_multiline_json() {
     };
     let mut h = Harness::new(
         (request, RequestTab::Tests, false),
-        |ctx: &egui::Context, s: &mut (ApiRequest, RequestTab, bool)| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui: &mut egui::Ui, s: &mut (ApiRequest, RequestTab, bool)| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 render_request_editor(ui, &mut s.0, &mut s.1, &mut s.2, true)
             });
         },
@@ -432,8 +429,8 @@ fn oauth_editor_selects_client_auth_and_edits_refresh_options() {
         auth_type: AuthType::OAuth2,
         ..Default::default()
     };
-    let mut h = Harness::new(auth, |ctx: &egui::Context, auth: &mut AuthConfig| {
-        egui::CentralPanel::default().show(ctx, |ui| render_auth_editor(ui, auth));
+    let mut h = Harness::new(auth, |ui: &mut egui::Ui, auth: &mut AuthConfig| {
+        egui::CentralPanel::default().show(ui, |ui| render_auth_editor(ui, auth));
     });
     h.combo(2);
     h.click("HTTP Basic client authentication");
@@ -441,4 +438,34 @@ fn oauth_editor_selects_client_auth_and_edits_refresh_options() {
     h.combo(2);
     h.click("Public client (no secret)");
     assert_eq!(h.state.oauth.client_auth, OAuthClientAuth::Public);
+}
+
+#[test]
+fn every_symbol_in_the_ui_source_has_a_bundled_glyph() {
+    let mut sources = vec![std::path::PathBuf::from("src/app.rs")];
+    sources.extend(
+        std::fs::read_dir("src/ui")
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    let mut symbols = std::collections::BTreeSet::new();
+    for source in sources {
+        let text = std::fs::read_to_string(source).unwrap();
+        symbols.extend(
+            text.split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .chars()
+                .filter(|c| !c.is_ascii()),
+        );
+    }
+    assert!(symbols.contains(&'⚡'));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let missing: Vec<_> = symbols
+        .into_iter()
+        .filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), *c)))
+        .collect();
+    assert!(missing.is_empty(), "No bundled glyph for {missing:?}");
 }

@@ -20,8 +20,8 @@ fn saved_profiles_datasets_runs_history_and_load_controls() {
         (Kind::Save, Some(load_file.clone())),
         (Kind::Open, Some(load_file)),
     ]);
-    let mut h = Harness::new(AutomationTools::default(), |ctx, state| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut h = Harness::new(AutomationTools::default(), |ui, state| {
+        egui::CentralPanel::default().show(ui, |ui| {
             state.render(ui, &collections, service.clone(), &BTreeMap::new())
         });
     });

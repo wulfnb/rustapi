@@ -29,8 +29,8 @@ fn protocol_profile_roundtrip_tabs_and_live_sse_connection() {
     let service = Arc::new(HttpService::for_workspace(root));
     let mut state = ProtocolConsole::default();
     state.open = true;
-    let mut h = Harness::new(state, |ctx, state| {
-        state.window(ctx, service.clone(), &BTreeMap::new())
+    let mut h = Harness::new(state, |ui, state| {
+        state.window(ui.ctx(), service.clone(), &BTreeMap::new())
     });
     for tab in ["MQTT", "Socket.IO", "gRPC", "WebSocket", "SSE"] {
         h.tool_click("Live protocol console", tab);
