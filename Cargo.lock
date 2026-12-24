@@ -4305,6 +4305,7 @@ dependencies = [
  "toml",
  "urlencoding",
  "uuid",
+ "webpki-root-certs",
  "wgpu",
  "winresource",
  "zeroize",

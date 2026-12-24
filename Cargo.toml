@@ -17,6 +17,7 @@ egui_extras = { version = "0.38", features = ["image", "syntect"] }
 
 # HTTP Client
 reqwest = { version = "0.13", features = ["json", "blocking", "multipart", "cookies", "stream", "form", "query"] }
+webpki-root-certs = "1.0"
 tokio = { version = "1.41", features = ["full"] }
 
 # Serialization

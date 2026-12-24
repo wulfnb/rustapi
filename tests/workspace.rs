@@ -93,9 +93,12 @@ fn history_redacts_auth_body_response_and_sensitive_query() {
 fn vault_format_v1_matches_an_independent_implementation() {
     // Written by Python's cryptography package (Argon2id defaults, AES-256-GCM), so a
     // dependency upgrade that could no longer open users' existing vaults fails here.
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/vault-v1.json")).unwrap();
+    let password = fixture["password"].as_str().unwrap();
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), include_bytes!("fixtures/vault-v1.json")).unwrap();
-    let secrets = rustapi::secrets::load(file.path(), "correct horse battery").unwrap();
+    std::fs::write(file.path(), fixture["vault"].to_string()).unwrap();
+    let secrets = rustapi::secrets::load(file.path(), password).unwrap();
     assert_eq!(secrets["token"], "kept");
-    assert!(rustapi::secrets::load(file.path(), "wrong horse battery").is_err());
+    assert!(rustapi::secrets::load(file.path(), &password.to_uppercase()).is_err());
 }
