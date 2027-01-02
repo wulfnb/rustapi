@@ -277,11 +277,13 @@ jobs:
           save-if: false
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: cargo-audit@0.22.2,actionlint@1.7.12
+          tool: cargo-audit@0.22.2
       - name: Audit crate dependencies for security vulnerabilities
         run: cargo audit
       - name: Validate workflows
-        run: actionlint
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$RUNNER_TEMP/bin/actionlint"
       - name: Lints (warnings are errors)
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Unit and loopback integration tests
