@@ -4,7 +4,7 @@
 
 # RustAPI
 
-A local-first REST client built in Rust and egui. Create Git-friendly workspaces,
+A local-first REST client built in Rust with GPUI. Create Git-friendly workspaces,
 import request collections, send requests, test responses, and run the same collections
 from the desktop or a headless CLI. No account or cloud service is required.
 
@@ -86,8 +86,9 @@ These additions keep local use account-free; external services are optional.
 
 ## Build and run
 
-Install Rustup; `rust-toolchain.toml` pins Rust 1.98.0. On Linux, install the build
-packages listed in `docker/build-packages.txt`.
+Install Rustup; `rust-toolchain.toml` pins Rust 1.100.1. On Linux, install the build
+packages listed in `docker/build-packages.txt`. The interface is drawn by the GPU: Vulkan
+(or OpenGL) on Linux, Direct3D 11 on Windows and Metal on macOS.
 
 ```sh
 git clone https://github.com/wulfnb/rustapi.git
@@ -241,7 +242,7 @@ python scripts/desktop-smoke.py target/debug/rustapi
 Code-generation validation also needs Node 20+, curl and Bash (Git Bash on Windows).
 Run `python tests/codegen_targets.py target/debug` with Go, .NET 8 SDK, Java 17
 and Dart 3.11+ to compile and execute the additional exports and transport checks.
-On headless Linux, run desktop smoke under Xvfb with `LIBGL_ALWAYS_SOFTWARE=1`.
+On headless Linux, run desktop smoke under Xvfb with `mesa-vulkan-drivers` installed.
 Tests use temporary profiles and loopback servers. CI validates native platforms,
 Docker, packaging and coverage; see [CI/CD](docs/ci-cd.md) and
 [validation evidence](docs/validation.md).

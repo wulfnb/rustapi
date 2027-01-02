@@ -123,13 +123,29 @@ fn headless_success_uses_the_shared_assertion_engine() {
 #[test]
 #[cfg(target_os = "linux")]
 fn missing_display_returns_a_startup_error_without_hanging() {
-    let profile = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rustapi"))
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env("RUSTAPI_DATA_DIR", profile.path())
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Error:"));
+    // None at all, and one that nothing listens on.
+    for (display, reason) in [(None, "no display"), (Some(":987"), "failed to connect")] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustapi"));
+        command
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("RUSTAPI_DATA_DIR", profile.path())
+            .envs(display.map(|display| ("DISPLAY", display)))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > limit {
+                child.kill().unwrap();
+                panic!("Still running with the display {display:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{display:?}: {message}");
+        assert!(message.contains(reason), "{display:?}: {message}");
+    }
 }

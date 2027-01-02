@@ -1,97 +1,119 @@
-use super::*;
-use crate::test_support::{Harness, Profile};
-use dialogs::{Kind, Selections};
-use rustapi::{http::HttpService, models::*};
-use std::{collections::BTreeMap, sync::Arc};
+use crate::{
+    app::RustApiApp,
+    models::*,
+    test_support::{Harness, Profile},
+    ui::{
+        files::{Kind, Selections},
+        Page,
+    },
+};
+use gpui_kit::TestAppContext;
 
-#[test]
-fn specification_editor_import_docs_mock_and_draft_recovery() {
+const SPEC: &str = r#"{"openapi":"3.0.3","info":{"title":"GUI API","version":"1"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{"description":"OK"}}}}}}"#;
+
+fn open(cx: &TestAppContext, collections: Vec<Collection>) -> Harness {
+    let app = RustApiApp {
+        page: Page::ApiTools,
+        collections,
+        ..Default::default()
+    };
+    Harness::new(cx, app)
+}
+fn result(h: &Harness) -> String {
+    h.read(|app| app.api_tools.result.clone())
+}
+
+#[gpui_kit::test]
+fn a_specification_is_edited_checked_saved_and_imported(cx: &mut TestAppContext) {
     let profile = Profile::new();
-    let root = profile.directory.path();
-    let source = root.join("api.json");
-    let spec = r#"{"openapi":"3.0.3","info":{"title":"GUI API","version":"1"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{"description":"OK"}}}}}}"#;
-    std::fs::write(&source, spec).unwrap();
-    let mut collection = Collection::new("GUI examples");
+    let (source, other) = (
+        profile.path().join("api.json"),
+        profile.path().join("b.json"),
+    );
+    std::fs::write(&source, SPEC).unwrap();
+    std::fs::write(&other, SPEC.replace("/ping", "/pong")).unwrap();
+    let _files = Selections::new(vec![
+        (Kind::Open, vec![source.clone()]),
+        (Kind::Open, vec![other]),
+        (Kind::Save, vec![source.clone()]),
+        (Kind::Save, vec![source.clone()]),
+    ]);
+    let mut h = open(cx, vec![]);
+    assert_eq!(h.find("Lint").disabled(), Some(true), "Nothing to lint yet");
+    h.click("Open");
+    assert_eq!(h.read(|app| app.api_tools.spec.clone()), SPEC);
+    h.click("Lint");
+    assert_eq!(result(&h), "[]");
+    h.click("Compare with a file");
+    assert!(result(&h).contains("/pong"), "{}", result(&h));
+
+    let edited = SPEC.replace("GUI API", "Edited API");
+    h.fill("Specification", &edited);
+    assert_eq!(h.find("Open").disabled(), Some(true), "Edits are kept");
+    h.update(|app| app.api_tools.checkpoint());
+    assert_eq!(super::ApiTools::recover().spec, edited);
+    // Someone else changed the file meanwhile.
+    std::fs::write(&source, "external edit").unwrap();
+    h.click("Save as");
+    assert!(result(&h).contains("changed on disk"));
+    std::fs::write(&source, SPEC).unwrap();
+    h.click("Save as");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), edited);
+    h.fill("Specification", "openapi: [");
+    h.click("Lint");
+    assert!(!result(&h).is_empty() && result(&h) != "[]");
+    h.click("Discard edits");
+    h.click("Import as a collection");
+    h.read(|app| {
+        assert_eq!(app.collections.len(), 1);
+        assert_eq!(app.collections[0].ordered_requests(None).len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn examples_become_documentation_and_a_mock_server(cx: &mut TestAppContext) {
+    let profile = Profile::new();
     let mut request = ApiRequest::new("Ping");
     request.url = "https://example.test/ping".into();
-    request.examples.push(
-        RequestExample::capture(
-            "Success".into(),
-            &request,
-            &ApiResponse {
-                status: 200,
-                body: "ok".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap(),
-    );
+    let response = ApiResponse {
+        status: 200,
+        body: "mocked".into(),
+        ..Default::default()
+    };
+    let example = RequestExample::capture("Success".into(), &request, &response).unwrap();
+    request.examples.push(example);
+    let mut collection = Collection::new("GUI examples");
     collection.requests.push(request);
-    let collections = vec![collection];
-    let service = Arc::new(HttpService::for_workspace(root));
-    let mut imported = None;
-    let mut h = Harness::new(
-        ApiTools {
-            open: true,
+    let mock = profile.path().join("mock.json");
+    let _files = Selections::new(vec![
+        (Kind::Folder, vec![profile.path().to_owned()]),
+        (Kind::Save, vec![mock.clone()]),
+        (Kind::Open, vec![mock]),
+    ]);
+    let mut h = open(cx, vec![collection]);
+    h.click("Write documentation");
+    assert!(result(&h).starts_with("Documentation written to"));
+    h.click("Create mock rules from examples");
+    h.click("Save mock profile");
+    assert_eq!(result(&h), "Mock profile saved.");
+    h.fill("Mock rules", "{");
+    h.click("Start mock server");
+    assert!(h.read(|app| app.api_tools.mock.is_none()));
+    h.click("Load mock profile");
+    h.click("Start mock server");
+    let address = h.read(|app| app.api_tools.mock.as_ref().unwrap().server.address);
+    assert!(h.sees("0 requests"));
+    let service = rustapi::http::HttpService::for_workspace(profile.path());
+    let answer = service.execute(
+        &ApiRequest {
+            url: format!("http://{address}/ping"),
             ..Default::default()
         },
-        |ui, state| {
-            if let Some(value) =
-                state.window(ui.ctx(), &collections, service.clone(), &BTreeMap::new())
-            {
-                imported = Some(value);
-            }
-        },
+        &Default::default(),
     );
-    let _dialogs = Selections::new(vec![
-        (Kind::Open, Some(source.clone())),
-        (Kind::Save, Some(source.clone())),
-        (Kind::Save, Some(source.clone())),
-        (Kind::Folder, Some(root.to_owned())),
-        (Kind::Save, Some(root.join("mock.json"))),
-        (Kind::Open, Some(root.join("mock.json"))),
-    ]);
-    h.tool_click("API tools", "Open specification");
-    assert_eq!(h.state.spec, spec);
-    h.tool_click("API tools", "Lint specification");
-    assert_eq!(h.state.result, "[]");
-    h.tool_click("API tools", "Import operations");
-    h.state.spec = h.state.spec.replace("GUI API", "Edited API");
+    assert_eq!(answer.body, "mocked", "{:?}", answer.error);
     h.refresh();
-    assert_eq!(ApiTools::recover().spec, h.state.spec);
-    std::fs::write(&source, "external edit").unwrap();
-    h.tool_click("API tools", "Save specification as");
-    assert!(h.state.result.contains("changed on disk"));
-    std::fs::write(&source, spec).unwrap();
-    h.tool_click("API tools", "Save specification as");
-    assert!(std::fs::read_to_string(&source)
-        .unwrap()
-        .contains("Edited API"));
-    h.tool_click(
-        "API tools",
-        "Generate offline Markdown + HTML documentation",
-    );
-    assert!(h.state.result.contains("Documentation written"));
-    h.tool_click("API tools", "Create mock rules from saved examples");
-    h.tool_click(
-        "API tools",
-        "Mock matching rules, response delays and faults",
-    );
-    h.tool_click("API tools", "Save mock profile");
-    h.state.mock_config.clear();
-    h.tool_click("API tools", "Load mock profile");
-    h.tool_click("API tools", "Start local mock");
-    assert!(h.state.mock.is_some(), "{}", h.state.result);
-    h.tool_click("API tools", "Stop local mock");
-    assert!(h.state.mock.is_none());
-    drop(h);
-    assert_eq!(
-        imported
-            .unwrap()
-            .collection
-            .unwrap()
-            .ordered_requests(None)
-            .len(),
-        1
-    );
+    assert!(h.sees("1 requests"));
+    h.click("Stop mock server");
+    assert!(h.read(|app| app.api_tools.mock.is_none()));
 }

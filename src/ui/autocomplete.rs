@@ -138,24 +138,3 @@ pub fn extract_variables(text: &str) -> Vec<String> {
     }
     vars
 }
-
-/// Render a compact variable picker palette that shows available variables and dynamic generators
-pub fn render_variable_palette(ui: &mut egui::Ui, vars: &Variables, target: &mut String) {
-    egui::CollapsingHeader::new("Variable Palette ({{...}})").show(ui, |ui| {
-        let suggestions = suggest_variables("", vars);
-        ui.horizontal_wrapped(|ui| {
-            for (name, scope) in suggestions.iter().take(20) {
-                let label = egui::RichText::new(format!("{{{{{}}}}}", name))
-                    .monospace()
-                    .small();
-                if ui
-                    .button(label)
-                    .on_hover_text(format!("Scope: {scope}"))
-                    .clicked()
-                {
-                    target.push_str(&format!("{{{{{}}}}}", name));
-                }
-            }
-        });
-    });
-}

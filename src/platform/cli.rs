@@ -19,7 +19,7 @@ pub fn run(command: &str, args: &[String], root: &Path, allow_execution: bool) -
             Some("token") if args.len()==5=>{let mut config:Config=serde_json::from_str(&read(1,1024*1024)?)?;let role=match args[3].as_str(){"Viewer"=>Role::Viewer,"Editor"=>Role::Editor,"Admin"=>Role::Admin,_=>bail!("Role must be Viewer, Editor or Admin")};let(user,token)=User::issue(args[2].clone(),role,args[4].parse()?)?;let id=user.id.clone();config.users.push(user);config.validate()?;crate::workspace::atomic_write(Path::new(&args[1]),&serde_json::to_vec_pretty(&config)?)?;println!("{}",serde_json::json!({"id":id,"token":token,"restart_required":true}));},
             Some("serve") if args.len()==3=>{let config=serde_json::from_str(&read(1,1024*1024)?)?;let server=TeamServer::start(Path::new(&args[2]),config)?;let signal=cancel.clone();ctrlc::set_handler(move||signal.cancel())?;println!("Team server listening on http://{}",server.server.address);while !cancel.is_cancelled(){std::thread::sleep(Duration::from_millis(100));}},
             Some("catalog"|"pull"|"push")=>{let endpoint=args.get(1).context("Team endpoint missing")?;let token=std::env::var("RUSTAPI_TEAM_TOKEN").context("Set RUSTAPI_TEAM_TOKEN")?;let client=Client::for_workspace(root,endpoint,&token)?;
-                match args[0].as_str(){"catalog" if args.len()==2=>println!("{}",serde_json::to_string_pretty(&client.catalog()?)?),"pull" if args.len()==4=>{ensure!(!Path::new(&args[3]).exists(),"Pull output already exists");let revision=client.pull(&args[2])?;crate::workspace::atomic_write(Path::new(&args[3]),&serde_json::to_vec_pretty(&revision.collection)?)?;eprintln!("Revision: {}",revision.revision);},"push" if args.len()==4=>{let collection=crate::tools_cli::collection(Path::new(&args[2]),false)?;println!("{}",serde_json::json!({"revision":client.push(&collection,&args[3])?}));},_=>bail!("Invalid team client arguments")}
+                match args[0].as_str(){"catalog" if args.len()==2=>println!("{}",serde_json::to_string_pretty(&client.catalog()?)?),"pull" if args.len()==4=>{ensure!(!Path::new(&args[3]).exists(),"Pull output already exists");let revision=client.pull(&args[2])?;crate::workspace::atomic_write(Path::new(&args[3]),&serde_json::to_vec_pretty(&revision.collection)?)?;eprintln!("Revision: {}",revision.revision);},"push" if args.len()==4=>{let mut collection=crate::tools_cli::collection(Path::new(&args[2]),false)?;if let Some(id)=saved_id(Path::new(&args[2])){collection.id=id;}println!("{}",serde_json::json!({"revision":client.push(&collection,&args[3])?}));},_=>bail!("Invalid team client arguments")}
             },
             _=>bail!("Usage: rustapi team init CONFIG | token CONFIG NAME ROLE DAYS | serve CONFIG DATA_DIR | catalog ENDPOINT | pull ENDPOINT ID OUTPUT | push ENDPOINT COLLECTION REVISION"),
         },
@@ -31,4 +31,11 @@ pub fn run(command: &str, args: &[String], root: &Path, allow_execution: bool) -
         _=>bail!("Unknown platform command"),
     }
     Ok(0)
+}
+/// A native collection file's own ID. Importing assigns a new one, but a push must reach the same
+/// shared collection every time or its revision could never be updated.
+fn saved_id(path: &Path) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let id = value["id"].as_str()?;
+    (value["requests"].is_array() && uuid::Uuid::parse_str(id).is_ok()).then(|| id.to_owned())
 }

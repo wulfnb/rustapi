@@ -103,7 +103,7 @@ jobs:
         run: |
           sudo apt-get update
           xargs -a docker/build-packages.txt sudo apt-get install -y --no-install-recommends
-          sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends xvfb libvulkan1 mesa-vulkan-drivers
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -147,14 +147,12 @@ jobs:
       - name: Verify packaged application (Linux)
         if: runner.os == 'Linux'
         env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
           BINARY: ${{ steps.package.outputs.binary }}
         run: xvfb-run -a python scripts/desktop-smoke.py "$BINARY"
       - name: Verify packaged application (macOS / Windows)
         if: runner.os != 'Linux'
         env:
           BINARY: ${{ steps.package.outputs.binary }}
-          WGPU_BACKEND: dx12
         shell: bash
         run: python scripts/desktop-smoke.py "$BINARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

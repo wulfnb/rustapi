@@ -284,3 +284,37 @@ fn v3_shorthand_auth_variables_and_graphql_directories_roundtrip() {
         json!({"$kind":"collection","name":"Rules","auth":[{"type":"noauth"},{"type":"noauth"}]});
     assert!(rustapi::v3::import_document(&value).is_err());
 }
+#[test]
+fn graphql_schema_fields_come_from_introspection_and_bad_documents_are_refused() {
+    let mut graphql = Graphql {
+        schema: json!({"data":{"__schema":{"types":[
+            {"name":"Query","fields":[{"name":"pet"},{"name":"pets"}]},
+            {"name":"ID","fields":null}
+        ]}}})
+        .to_string(),
+        ..Default::default()
+    };
+    assert_eq!(graphql.fields().unwrap(), ["Query.pet", "Query.pets"]);
+    for schema in ["{}", "{broken", "type {"] {
+        graphql.schema = schema.into();
+        assert!(graphql.fields().is_err(), "{schema}");
+    }
+    // Brackets in strings, block strings and comments do not count as nesting.
+    let brackets = "{".repeat(100);
+    graphql.query =
+        format!("# {brackets}\nquery {{ a(x: \"{brackets}\\\"\") b(y: \"\"\"{brackets}\"\"\") }}");
+    graphql.body().unwrap();
+    for query in ["query {", "fragment F on Pet { id }"] {
+        graphql.query = query.into();
+        assert!(graphql.body().is_err(), "{query}");
+    }
+    graphql.query = "mutation Save { save }".into();
+    graphql.operation_name = "Save".into();
+    let body: serde_json::Value = serde_json::from_str(&graphql.body().unwrap()).unwrap();
+    assert_eq!(body["operationName"], "Save");
+    for variables in ["[]", "not json"] {
+        graphql.variables = variables.into();
+        assert!(graphql.body().is_err(), "{variables}");
+    }
+    assert!(graphql.format().is_err());
+}

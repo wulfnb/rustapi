@@ -1,17 +1,25 @@
-use super::tool_dialogs as dialogs;
-#[cfg(test)]
-#[path = "../../tests/unit/automation_ui.rs"]
-mod tests;
-use crate::models::Collection;
+//! Saved runs with data and a schedule, and load tests built from them.
+use super::{files, kit::*};
+use crate::storage;
+use gpui_kit::{
+    component::{label::Label, spinner::Spinner, Sizable},
+    div,
+    prelude::*,
+    px, AnyElement,
+};
 use rustapi::{
     automation::{self, RunProfile, RunRecord},
     http::{Cancellation, HttpService},
-    performance::LoadProfile,
+    performance::{LoadProfile, Stage},
 };
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[cfg(test)]
+#[path = "../../tests/unit/automation_ui.rs"]
+mod tests;
+
 enum Event {
     Finished(Result<String, String>),
     Message(String),
@@ -83,18 +91,15 @@ impl Drop for AutomationTools {
     }
 }
 impl AutomationTools {
-    pub fn render(
-        &mut self,
-        ui: &mut egui::Ui,
-        collections: &[Collection],
-        service: Arc<HttpService>,
-        secrets: &BTreeMap<String, String>,
-    ) {
+    /// Takes in finished background work. True while there may be something to show.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = self.job.is_some();
         while let Ok(event) = self.receiver.try_recv() {
+            changed = true;
             match event {
                 Event::Finished(result) => {
                     self.job = None;
-                    self.result = result.unwrap_or_else(|e| e);
+                    self.result = result.unwrap_or_else(|error| error);
                 }
                 Event::Message(message) => self.result = message,
                 Event::SchedulerStopped(result) => {
@@ -105,74 +110,495 @@ impl AutomationTools {
                 }
             }
         }
-        let root = crate::storage::get_app_data_dir();
-        egui::CollapsingHeader::new("Saved runs, datasets and scheduling").show(ui,|ui| {
-            if ui.button("Refresh saved run profiles").clicked(){match automation::profiles(&root){Ok(profiles)=>self.profiles=profiles,Err(error)=>self.result=error.to_string()}}
-            egui::ComboBox::from_id_salt("saved_profile").selected_text(&self.form.name).show_ui(ui,|ui|{for profile in &self.profiles{if ui.selectable_label(profile.id==self.form.id,&profile.name).clicked(){self.form=profile.clone();}}});
-            ui.horizontal(|ui|{ui.label("Profile name");ui.text_edit_singleline(&mut self.form.name);if ui.button("New run profile").clicked(){self.form=RunProfile::default();}});
-            ui.label("Choose a saved collection");
-            for collection in collections {
-                if ui.button(&collection.name).clicked(){let path=collection.file_path.as_ref().map(std::path::PathBuf::from).unwrap_or_else(||root.join("collections").join(format!("{}.json",collection.id)));match root.canonicalize().and_then(|base|path.canonicalize().map(|path|(base,path))){Ok((base,path))=>match path.strip_prefix(base){Ok(relative)=>self.form.collection=relative.to_string_lossy().replace('\\',"/"),Err(_)=>self.result="Import/save the collection inside this workspace before creating a run profile.".into()},Err(error)=>self.result=error.to_string()}}
-            }
-            ui.horizontal(|ui|{ui.label("Collection path");ui.text_edit_singleline(&mut self.form.collection);});
-            ui.horizontal(|ui|{ui.label("Iterations (0 = dataset size)");ui.add(egui::DragValue::new(&mut self.form.options.iterations).range(0..=10000));ui.label("Delay ms");ui.add(egui::DragValue::new(&mut self.form.options.delay_ms).range(0..=60000));});
-            ui.checkbox(&mut self.form.options.stop_on_failure,"Stop on failed assertion");
-            let mut enabled=self.form.environment.is_some();if ui.checkbox(&mut enabled,"Environment file").changed(){self.form.environment=enabled.then(String::new);}
-            if let Some(path)=&mut self.form.environment{ui.text_edit_singleline(path);}
-            let mut enabled=self.form.dataset.is_some();if ui.checkbox(&mut enabled,"Managed dataset").changed(){self.form.dataset=enabled.then(String::new);}
-            if let Some(path)=&mut self.form.dataset{ui.text_edit_singleline(path);}
-            if ui.button("Import CSV / JSON dataset").clicked(){if let Some(source)=dialogs::open(){let name=source.file_name().and_then(|n|n.to_str()).unwrap_or("dataset.json");match automation::import_dataset(&root,&source,name){Ok(_)=>self.form.dataset=Some(format!("datasets/{name}")),Err(error)=>self.result=error.to_string()}}}
-            ui.small("Input paths are relative to this workspace. Use vault references for credentials.");
-            let mut enabled=self.form.interval_seconds.is_some();if ui.checkbox(&mut enabled,"Schedule while scheduler is running").changed(){self.form.interval_seconds=enabled.then_some(3600);}
-            if let Some(interval)=&mut self.form.interval_seconds{ui.horizontal(|ui|{ui.label("Interval seconds");ui.add(egui::DragValue::new(interval).range(60..=2592000));});}
-            let mut enabled=self.form.alert_url_env.is_some();if ui.checkbox(&mut enabled,"Failure webhook").changed(){self.form.alert_url_env=enabled.then(||"RUSTAPI_ALERT_URL".into());}
-            if let Some(name)=&mut self.form.alert_url_env{ui.label("Environment variable containing webhook URL");ui.text_edit_singleline(name);}
-            ui.horizontal(|ui| {
-                if ui.button("Save run profile").clicked(){self.result=automation::save(&root,&self.form).map(|path|format!("Profile saved: {}",path.display())).unwrap_or_else(|error|error.to_string());}
-                if ui.add_enabled(self.job.is_none(),egui::Button::new("Run profile now")).clicked(){
-                    let profile=self.form.clone();let root=root.clone();let service=service.clone();let secrets=secrets.clone();let sender=self.sender.clone();let cancel=Cancellation::default();self.job=Some(cancel.clone());
-                    std::thread::spawn(move||{let result=automation::save(&root,&profile).and_then(|_|automation::run(&root,&service,&profile,secrets,&cancel)).and_then(|record|Ok(serde_json::to_string_pretty(&record)?)).map_err(|error|error.to_string());let _=sender.send(Event::Finished(result));});
-                }
-                if self.scheduler.is_none()&&ui.button("Start workspace scheduler").clicked(){let root=root.clone();let service=service.clone();let secrets=secrets.clone();let sender=self.sender.clone();let cancel=Cancellation::default();self.scheduler=Some(cancel.clone());std::thread::spawn(move||{let result=automation::watch(&root,&service,secrets,&cancel,|record|{let message=record.map(|r|format!("Scheduled run {}: {}",r.profile_name,if r.report.passed(){"passed"}else{"failed"})).unwrap_or_else(|_|"Scheduled run failed; check inputs and vault configuration".into());let _=sender.send(Event::Message(message));}).map_err(|error|error.to_string());let _=sender.send(Event::SchedulerStopped(result));});}
-                if let Some(cancel)=&self.scheduler {if ui.button("Stop scheduler").clicked(){cancel.cancel();}}
-            });
-            if self.scheduler.is_some(){ui.label("Scheduler active. Runs are sequential. Closing the app stops it.");}
-            if ui.button("Refresh run history").clicked(){match automation::history(&root){Ok(history)=>self.history=history,Err(error)=>self.result=error.to_string()}}
-            for(label,id)in[("Before run",&mut self.before),("After run",&mut self.after)] {egui::ComboBox::from_id_salt(label).selected_text(if id.is_empty(){label}else{id.as_str()}).show_ui(ui,|ui|{for record in &self.history{ui.selectable_value(id,record.id.clone(),format!("{} · {} · {}",record.started_at,record.profile_name,if record.report.passed(){"passed"}else{"failed"}));}});}
-            if ui.button("Compare run results").clicked(){if let(Some(before),Some(after))=(self.history.iter().find(|r|r.id==self.before),self.history.iter().find(|r|r.id==self.after)){self.result=serde_json::to_string_pretty(&automation::compare(before,after)).unwrap_or_default();}}
-        });
-        egui::CollapsingHeader::new("Performance testing").show(ui,|ui| {
-            if ui.button("Use selected run profile for load").clicked(){self.load.run=self.form.clone();}
-            ui.label(format!("Run: {}",self.load.run.name));
-            ui.horizontal(|ui|{ui.label("Virtual users");ui.add(egui::DragValue::new(&mut self.load.users).range(1..=64));ui.label("Duration seconds");ui.add(egui::DragValue::new(&mut self.load.duration_seconds).range(1..=3600));});
-            ui.horizontal(|ui|{ui.label("Ramp seconds");ui.add(egui::DragValue::new(&mut self.load.ramp_seconds).range(0..=3600));ui.label("Pacing ms");ui.add(egui::DragValue::new(&mut self.load.pacing_ms).range(0..=60000));ui.label("Request cap");ui.add(egui::DragValue::new(&mut self.load.max_requests).range(1..=100000));});
-            ui.horizontal(|ui|{ui.label("Maximum error fraction");ui.add(egui::DragValue::new(&mut self.load.max_error_rate).range(0.0..=1.0).speed(0.01));});
-            let mut p95=self.load.max_p95_ms.is_some();if ui.checkbox(&mut p95,"p95 latency threshold").changed(){self.load.max_p95_ms=p95.then_some(1000);}
-            if let Some(limit)=&mut self.load.max_p95_ms{ui.add(egui::DragValue::new(limit).range(1..=3600000));}
-            if ui.button("Add load stage").clicked(){self.load.stages.push(rustapi::performance::Stage{users:self.load.users,duration_seconds:10});}
-            let mut remove=None;for(index,stage)in self.load.stages.iter_mut().enumerate(){ui.horizontal(|ui|{ui.label(format!("Stage {} users / seconds",index+1));ui.add(egui::DragValue::new(&mut stage.users).range(1..=64));ui.add(egui::DragValue::new(&mut stage.duration_seconds).range(1..=3600));if ui.small_button("Remove stage").clicked(){remove=Some(index);}});}
-            if let Some(index)=remove{self.load.stages.remove(index);}
-            ui.small("Stages replace constant/ramp timing. Users have isolated cookie/token sessions and use saved assertions/datasets.");
-            ui.horizontal(|ui| {
-                if ui.button("Save load profile").clicked(){if let Some(path)=dialogs::save(){self.result=self.load.validate().and_then(|_|rustapi::workspace::atomic_write(&path,&serde_json::to_vec_pretty(&self.load)?)).map(|_|"Load profile saved".into()).unwrap_or_else(|error|error.to_string());}}
-                if ui.button("Load performance profile").clicked(){if let Some(path)=dialogs::open(){match rustapi::tools_cli::read(&path,8*1024*1024).and_then(|text|Ok(serde_json::from_str(&text)?)){Ok(profile)=>self.load=profile,Err(error)=>self.result=error.to_string()}}}
-                if ui.add_enabled(self.job.is_none(),egui::Button::new("Start load test")).clicked(){let profile=self.load.clone();let root=root.clone();let secrets=secrets.clone();let sender=self.sender.clone();let cancel=Cancellation::default();self.job=Some(cancel.clone());std::thread::spawn(move||{let result=rustapi::performance::run(&root,&profile,secrets,&cancel).and_then(|report|Ok(serde_json::to_string_pretty(&report)?)).map_err(|error|error.to_string());let _=sender.send(Event::Finished(result));});}
-            });
-        });
-        if let Some(cancel) = &self.job {
-            ui.label("Run in progress…");
-            if ui.button("Cancel active run").clicked() {
-                cancel.cancel();
-            }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        if self.scheduler.is_some() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
-        }
-        if !self.result.is_empty() {
-            ui.label(&self.result);
-        }
+        changed
     }
+    /// Runs `work` in the background as the one active job.
+    fn start(
+        &mut self,
+        work: impl FnOnce(&Cancellation) -> anyhow::Result<String> + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        let cancel = Cancellation::default();
+        self.job = Some(cancel.clone());
+        self.result.clear();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = work(&cancel).map_err(|error| error.to_string());
+            let _ = sender.send(Event::Finished(result));
+        });
+    }
+    fn run_profile(&mut self, service: Arc<HttpService>, secrets: BTreeMap<String, String>) {
+        let (profile, root) = (self.form.clone(), storage::get_app_data_dir());
+        self.start(move |cancel| {
+            automation::save(&root, &profile)?;
+            let record = automation::run(&root, &service, &profile, secrets, cancel)?;
+            Ok(serde_json::to_string_pretty(&record)?)
+        });
+    }
+    fn run_load(&mut self, secrets: BTreeMap<String, String>) {
+        let (profile, root) = (self.load.clone(), storage::get_app_data_dir());
+        self.start(move |cancel| {
+            let report = rustapi::performance::run(&root, &profile, secrets, cancel)?;
+            Ok(serde_json::to_string_pretty(&report)?)
+        });
+    }
+    fn start_scheduler(&mut self, service: Arc<HttpService>, secrets: BTreeMap<String, String>) {
+        if self.scheduler.is_some() {
+            return;
+        }
+        let root = storage::get_app_data_dir();
+        let cancel = Cancellation::default();
+        self.scheduler = Some(cancel.clone());
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = automation::watch(&root, &service, secrets, &cancel, |record| {
+                let message = record.map_or_else(
+                    |_| "A scheduled run failed. Check its files and the vault.".into(),
+                    |record| {
+                        let outcome = if record.report.passed() {
+                            "passed"
+                        } else {
+                            "failed"
+                        };
+                        format!("Scheduled run {} {outcome}.", record.profile_name)
+                    },
+                );
+                let _ = sender.send(Event::Message(message));
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Event::SchedulerStopped(result));
+        });
+    }
+    fn report(&mut self, result: anyhow::Result<String>) {
+        self.result = result.unwrap_or_else(|error| error.to_string());
+    }
+}
+
+/// A checkbox that switches an optional setting on with a starting value, or off.
+fn optional<T: Clone + 'static>(
+    ui: &mut Ui,
+    label: &str,
+    lens: Lens<Option<T>>,
+    start: T,
+) -> AnyElement {
+    let on = lens.get(ui.app).is_some_and(|value| value.is_some());
+    ui.check_with(label, on, move |app, on| {
+        if let Some(value) = lens.get(app) {
+            *value = on.then(|| start.clone());
+        }
+    })
+    .into_any_element()
+}
+
+pub fn runs(ui: &mut Ui) -> AnyElement {
+    let form = lens!(api_tools.automation.form);
+    let tools = &ui.app.api_tools.automation;
+    let (id, name) = (tools.form.id.clone(), tools.form.name.clone());
+    let (scheduled, busy) = (tools.scheduler.clone(), tools.job.is_some());
+    let mut profiles = vec![(id.clone(), name)];
+    profiles.extend(
+        tools
+            .profiles
+            .iter()
+            .filter(|profile| profile.id != id)
+            .map(|profile| (profile.id.clone(), profile.name.clone())),
+    );
+    let records: Vec<_> = tools
+        .history
+        .iter()
+        .map(|record| {
+            let outcome = if record.report.passed() {
+                "passed"
+            } else {
+                "failed"
+            };
+            (
+                record.id.clone(),
+                format!("{}, {} ({outcome})", record.started_at, record.profile_name),
+            )
+        })
+        .collect();
+    let (dataset, environment, interval, alert) = (
+        tools.form.dataset.is_some(),
+        tools.form.environment.is_some(),
+        tools.form.interval_seconds.is_some(),
+        tools.form.alert_url_env.is_some(),
+    );
+    let collections: Vec<_> = ui
+        .app
+        .collections
+        .iter()
+        .filter_map(|c| Some((super::flow_editor::workspace_path(c).ok()?, c.name.clone())))
+        .collect();
+
+    let profile = ui.choose("Saved profile", &id, profiles, |app, id| {
+        let tools = &mut app.api_tools.automation;
+        if let Some(profile) = tools.profiles.iter().find(|profile| profile.id == id) {
+            tools.form = profile.clone();
+        }
+    });
+    let name = ui.text_field("Profile name", "", lens!(form, name));
+    let collection = ui.select("Run collection", collections, lens!(form, collection));
+    let iterations = ui.number(
+        "Profile iterations",
+        0..=10_000,
+        lens!(form, options.iterations),
+    );
+    let delay = ui.number(
+        "Profile delay (ms)",
+        0..=60_000,
+        lens!(form, options.delay_ms),
+    );
+    let stop = ui.check(
+        "Stop at the first failed check",
+        lens!(form, options.stop_on_failure),
+    );
+    let mut content = col()
+        .gap_3()
+        .child(ui.hint(
+            "A profile remembers what to run and how. Files are named relative to this workspace; write {{vault:name}} for credentials.",
+        ))
+        .child(
+            row()
+                .gap_2()
+                .items_end()
+                .child(ui.labelled("Saved profile", row().child(profile)))
+                .child(ui.button("Load saved profiles", |app, _, _| {
+                    match automation::profiles(&storage::get_app_data_dir()) {
+                        Ok(profiles) => app.api_tools.automation.profiles = profiles,
+                        Err(error) => app.api_tools.automation.report(Err(error)),
+                    }
+                }))
+                .child(ui.button("New profile", |app, _, _| {
+                    app.api_tools.automation.form = RunProfile::default();
+                })),
+        )
+        .child(name)
+        .child(ui.labelled("Collection", row().child(collection)))
+        .child(
+            row()
+                .gap_4()
+                .child(ui.labelled("Iterations (0 runs once per data row)", iterations))
+                .child(ui.labelled("Delay between requests (ms)", delay)),
+        )
+        .child(stop);
+
+    let check = optional(
+        ui,
+        "Use an environment file",
+        lens!(form, environment),
+        String::new(),
+    );
+    content = content.child(check);
+    if environment {
+        let path = ui.input(
+            "Environment file",
+            "environments/staging.json",
+            lens!(form, environment).and_then(Option::as_mut),
+        );
+        content = content.child(path);
+    }
+    let check = optional(ui, "Use a data set", lens!(form, dataset), String::new());
+    content = content.child(row().gap_3().child(check).child(ui.button(
+        "Import CSV or JSON",
+        |app, window, cx| {
+            files::open("Import a data set")
+                .filter("Data", &["csv", "json"])
+                .then(app, window, cx, |app, source, _, _| {
+                    let name = source
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("dataset.json")
+                        .to_owned();
+                    let root = storage::get_app_data_dir();
+                    let tools = &mut app.api_tools.automation;
+                    match automation::import_dataset(&root, &source, &name) {
+                        Ok(_) => tools.form.dataset = Some(format!("datasets/{name}")),
+                        Err(error) => tools.report(Err(error)),
+                    }
+                });
+        },
+    )));
+    if dataset {
+        let path = ui.input(
+            "Data set file",
+            "datasets/users.csv",
+            lens!(form, dataset).and_then(Option::as_mut),
+        );
+        content = content.child(path);
+    }
+    let check = optional(
+        ui,
+        "Repeat while the scheduler runs",
+        lens!(form, interval_seconds),
+        3600,
+    );
+    content = content.child(check);
+    if interval {
+        let seconds = ui.number(
+            "Repeat every (seconds)",
+            60..=2_592_000,
+            lens!(form, interval_seconds).and_then(Option::as_mut),
+        );
+        content = content.child(ui.labelled("Repeat every (seconds)", seconds));
+    }
+    let check = optional(
+        ui,
+        "Call a webhook when it fails",
+        lens!(form, alert_url_env),
+        "RUSTAPI_ALERT_URL".to_owned(),
+    );
+    content = content.child(check);
+    if alert {
+        let variable = ui.text_field(
+            "Environment variable that holds the webhook URL",
+            "RUSTAPI_ALERT_URL",
+            lens!(form, alert_url_env).and_then(Option::as_mut),
+        );
+        content = content.child(variable);
+    }
+
+    let scheduler = match scheduled.clone() {
+        Some(cancel) => ui.button("Stop scheduler", move |_, _, _| cancel.cancel()),
+        None => ui.button("Start scheduler", |app, _, _| {
+            let (service, secrets) = (app.service.clone(), app.execution_secrets());
+            app.api_tools.automation.start_scheduler(service, secrets);
+        }),
+    };
+    let before = ui.select(
+        "Earlier run",
+        records.clone(),
+        lens!(api_tools.automation.before),
+    );
+    let after = ui.select(
+        "Later run",
+        records.clone(),
+        lens!(api_tools.automation.after),
+    );
+    content
+        .child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .child(enabled(
+                    ui.primary("Run profile", |app, _, _| {
+                        let (service, secrets) = (app.service.clone(), app.execution_secrets());
+                        app.api_tools.automation.run_profile(service, secrets);
+                    }),
+                    !busy,
+                ))
+                .child(ui.button("Save profile", |app, _, _| {
+                    let tools = &mut app.api_tools.automation;
+                    let saved = automation::save(&storage::get_app_data_dir(), &tools.form);
+                    tools.report(saved.map(|path| format!("Profile saved: {}", path.display())));
+                }))
+                .child(scheduler),
+        )
+        .children(scheduled.map(|_| {
+            ui.hint("The scheduler is running, one profile at a time. It stops when you quit.")
+        }))
+        .child(div().pt_2().child(ui.heading("Compare two runs")))
+        .child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .child(ui.button("Load run history", |app, _, _| {
+                    let tools = &mut app.api_tools.automation;
+                    match automation::history(&storage::get_app_data_dir()) {
+                        Ok(history) => tools.history = history,
+                        Err(error) => tools.report(Err(error)),
+                    }
+                }))
+                .children((!records.is_empty()).then(|| {
+                    row().gap_2().child(before).child(after).child(ui.button(
+                        "Compare runs",
+                        |app, _, _| {
+                            let tools = &mut app.api_tools.automation;
+                            let find = |id: &str| tools.history.iter().find(|r| r.id == id);
+                            if let (Some(before), Some(after)) =
+                                (find(&tools.before), find(&tools.after))
+                            {
+                                let changes = automation::compare(before, after);
+                                tools.result =
+                                    serde_json::to_string_pretty(&changes).unwrap_or_default();
+                            }
+                        },
+                    ))
+                })),
+        )
+        .into_any_element()
+}
+
+pub fn load(ui: &mut Ui) -> AnyElement {
+    let load = lens!(api_tools.automation.load);
+    let tools = &ui.app.api_tools.automation;
+    let (run, stages, busy) = (
+        tools.load.run.name.clone(),
+        tools.load.stages.len(),
+        tools.job.is_some(),
+    );
+    let p95 = tools.load.max_p95_ms.is_some();
+    let numbers = [
+        (
+            "Users at once",
+            ui.number("Users at once", 1..=64, lens!(load, users)),
+        ),
+        (
+            "Duration (seconds)",
+            ui.number(
+                "Duration (seconds)",
+                1..=3600,
+                lens!(load, duration_seconds),
+            ),
+        ),
+        (
+            "Ramp up (seconds)",
+            ui.number("Ramp up (seconds)", 0..=3600, lens!(load, ramp_seconds)),
+        ),
+        (
+            "Pause between requests (ms)",
+            ui.number(
+                "Pause between requests (ms)",
+                0..=60_000,
+                lens!(load, pacing_ms),
+            ),
+        ),
+        (
+            "Most requests",
+            ui.number("Most requests", 1..=100_000, lens!(load, max_requests)),
+        ),
+        (
+            "Most failures (0 to 1)",
+            ui.number(
+                "Most failures (0 to 1)",
+                0.0..=1.0,
+                lens!(load, max_error_rate),
+            ),
+        ),
+    ]
+    .map(|(label, input)| ui.labelled(label, input).w(px(190.)));
+    let limit = optional(
+        ui,
+        "Limit the 95th percentile time",
+        lens!(load, max_p95_ms),
+        1000,
+    );
+    let mut content = col()
+        .gap_3()
+        .child(
+            row()
+                .gap_3()
+                .child(Label::new(format!("Repeats the profile {run}")))
+                .child(ui.button("Use the profile above", |app, _, _| {
+                    let tools = &mut app.api_tools.automation;
+                    tools.load.run = tools.form.clone();
+                })),
+        )
+        .child(row().gap_3().flex_wrap().children(numbers))
+        .child(limit);
+    if p95 {
+        let ms = ui.number(
+            "95th percentile limit (ms)",
+            1..=3_600_000,
+            lens!(load, max_p95_ms).and_then(Option::as_mut),
+        );
+        content = content.child(ui.labelled("95th percentile limit (ms)", ms));
+    }
+    for index in 0..stages {
+        let stage = lens!(load, stages).at(index);
+        let line = ui.scoped(format!("stage/{index}"), |ui| {
+            let users = ui.number("Stage users", 1..=64, lens!(stage, users));
+            let seconds = ui.number("Stage seconds", 1..=3600, lens!(stage, duration_seconds));
+            row()
+                .gap_2()
+                .child(Label::new(format!("Stage {}", index + 1)).w(px(70.)))
+                .child(users)
+                .child(ui.hint("users for"))
+                .child(seconds)
+                .child(ui.hint("seconds"))
+                .child(ui.button("Remove stage", move |app, _, _| {
+                    app.api_tools.automation.load.stages.remove(index);
+                }))
+        });
+        content = content.child(line);
+    }
+    content
+        .child(row().child(ui.button("Add stage", |app, _, _| {
+            let load = &mut app.api_tools.automation.load;
+            load.stages.push(Stage {
+                users: load.users,
+                duration_seconds: 10,
+            });
+        })))
+        .child(ui.hint(
+            "Stages replace the duration and ramp above. Every user keeps separate cookies and tokens.",
+        ))
+        .child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .child(enabled(
+                    ui.primary("Start load test", |app, _, _| {
+                        let secrets = app.execution_secrets();
+                        app.api_tools.automation.run_load(secrets);
+                    }),
+                    !busy,
+                ))
+                .child(ui.button("Open load profile", |app, window, cx| {
+                    files::open("Open a load profile").then(app, window, cx, |app, path, _, _| {
+                        let tools = &mut app.api_tools.automation;
+                        let loaded = rustapi::tools_cli::read(&path, 8 * 1024 * 1024)
+                            .and_then(|text| Ok(serde_json::from_str(&text)?));
+                        match loaded {
+                            Ok(profile) => tools.load = profile,
+                            Err(error) => tools.report(Err(error)),
+                        }
+                    });
+                }))
+                .child(ui.button("Save load profile", |app, window, cx| {
+                    files::save("Save the load profile").json("load").then(
+                        app,
+                        window,
+                        cx,
+                        |app, path, _, _| {
+                            let tools = &mut app.api_tools.automation;
+                            let saved = tools.load.validate().and_then(|()| {
+                                let bytes = serde_json::to_vec_pretty(&tools.load)?;
+                                rustapi::workspace::atomic_write(&path, &bytes)
+                            });
+                            tools.report(saved.map(|()| "Load profile saved.".into()));
+                        },
+                    );
+                })),
+        )
+        .into_any_element()
+}
+
+/// The active job and the last outcome of anything above.
+pub fn progress(ui: &mut Ui) -> Option<AnyElement> {
+    let tools = &ui.app.api_tools.automation;
+    let (job, result) = (tools.job.clone(), tools.result.clone());
+    if job.is_none() && result.is_empty() {
+        return None;
+    }
+    let running = job.map(|cancel| {
+        row()
+            .gap_2()
+            .child(Spinner::new().small())
+            .child(Label::new("Running"))
+            .child(ui.button("Cancel job", move |_, _, _| cancel.cancel()))
+    });
+    let result = (!result.is_empty()).then(|| {
+        let viewer = ui.viewer("Run result", "json", 220., result);
+        ui.labelled("Run result", viewer)
+    });
+    Some(
+        col()
+            .gap_2()
+            .children(running)
+            .children(result)
+            .into_any_element(),
+    )
 }

@@ -169,3 +169,119 @@ fn mock_examples_match_query_headers_json_and_simulate_delay_status_disconnect()
         .send()
         .is_err());
 }
+#[test]
+fn openapi_import_maps_servers_parameters_bodies_and_security() {
+    let responses = json!({"200":{"description":"ok"}});
+    let spec = json!({
+        "openapi":"3.1.0","info":{"title":"Shop","version":"2","description":"Orders"},
+        "servers":[{"url":"https://{region}.example.test/","variables":{"region":{"default":"eu"}}}],
+        "security":[{"key":[]}],
+        "paths":{
+            "/orders":{
+                "get":{"operationId":"list","responses":responses,"parameters":[
+                    {"name":"limit","in":"query","schema":{"type":"integer","default":20}},
+                    {"name":"sort","in":"query","schema":{"type":"string","enum":["asc","desc"]}},
+                    {"name":"X-Trace","in":"header","required":true,"schema":{"type":"boolean"}}]},
+                "post":{"operationId":"create","responses":responses,"security":[{"bearer":[]}],
+                    "requestBody":{"content":{"application/json":{"examples":{"one":{"value":{"id":5}}}}}}},
+                "put":{"operationId":"xml","responses":responses,"security":[{"basic":[]}],
+                    "servers":[{"url":"/v2"}],
+                    "requestBody":{"content":{"application/xml":{"example":"<order/>"}}}},
+                "delete":{"operationId":"text","responses":responses,"security":[{"key":[],"basic":[]}],
+                    "requestBody":{"content":{"text/plain":{"schema":{"type":"string"}}}}},
+                "patch":{"operationId":"open","responses":responses,"security":[]}
+            }
+        },
+        "components":{"securitySchemes":{
+            "key":{"type":"apiKey","in":"query","name":"api_key"},
+            "bearer":{"type":"http","scheme":"bearer"},
+            "basic":{"type":"http","scheme":"basic"}
+        }}
+    });
+    let (collection, issues) = Specification::parse(&spec.to_string())
+        .unwrap()
+        .import()
+        .unwrap();
+    assert!(issues.is_empty());
+    assert_eq!(collection.description, "Orders");
+    let find = |name: &str| collection.requests.iter().find(|r| r.name == name).unwrap();
+    let list = find("list");
+    assert_eq!(list.url, "https://eu.example.test/orders");
+    assert_eq!(list.auth.auth_type, AuthType::ApiKey);
+    assert_eq!(list.auth.api_key_location, ApiKeyLocation::QueryParam);
+    assert_eq!(list.auth.api_key_value, "{{vault:key}}");
+    let query: Vec<_> = list
+        .query_params
+        .iter()
+        .map(|p| (p.key.as_str(), p.value.as_str(), p.enabled))
+        .collect();
+    assert_eq!(query, [("limit", "20", true), ("sort", "asc", false)]);
+    assert_eq!(list.headers[0].value, "true");
+    let create = find("create");
+    assert_eq!(create.auth.auth_type, AuthType::BearerToken);
+    assert_eq!(create.body_type, BodyType::Json);
+    assert!(create.body.contains("\"id\": 5"));
+    let xml = find("xml");
+    assert_eq!(xml.url, "{{baseUrl}}/v2/orders");
+    assert_eq!(collection.variables["baseUrl"], "http://localhost");
+    assert_eq!(
+        (&xml.body_type, xml.body.as_str()),
+        (&BodyType::Xml, "<order/>")
+    );
+    assert_eq!(xml.auth.auth_type, AuthType::BasicAuth);
+    let text = find("text");
+    assert_eq!(text.body, "value");
+    assert_eq!(text.auth.auth_type, AuthType::Unsupported);
+    assert_eq!(find("open").auth.auth_type, AuthType::None);
+}
+#[test]
+fn lint_reports_each_problem_and_drift_tells_additions_from_removals() {
+    let operation = json!({"operationId":"same","responses":{"200":{"description":"ok"}}});
+    let mut spec = json!({
+        "openapi":"3.0.0","info":{"title":"Lint","version":"1"},
+        "webhooks":{},
+        "paths":{
+            "missing-slash":{"get":operation},
+            "/a":{"get":operation,"post":{"responses":{},"callbacks":{}},"put":"text"},
+            "/b":{"get":{"operationId":"b","responses":{"200":{"description":"ok"}},
+                "parameters":[{"name":"c","in":"cookie"}]}},
+            "/c":{"$ref":"https://example.test/other.json"}
+        }
+    });
+    let issues = Specification::parse(&spec.to_string()).unwrap().lint();
+    for expected in [
+        "Path must start with /",
+        "Duplicate operationId",
+        "Operation requires responses",
+        "Operation must be an object",
+        "An operationId makes operation tracking more stable",
+        "Callbacks are documented but not imported as executable requests",
+        "Import needs review for cookie or structured parameter serialization",
+        "Invalid, recursive or external reference",
+        "Webhooks are not imported as executable requests",
+    ] {
+        assert!(issues.iter().any(|i| i.message == expected), "{expected}");
+    }
+    spec["paths"] = json!([]);
+    let issues = Specification::parse(&spec.to_string()).unwrap().lint();
+    assert_eq!(issues[0].path, "/paths");
+
+    let old = specification("https://example.test");
+    let mut new = specification("https://other.test");
+    new["paths"]["/new"] = old["paths"]["/pets/{id}"].clone();
+    let parse = |v: &serde_json::Value| Specification::parse(&v.to_string()).unwrap();
+    let changes = |a: &serde_json::Value, b: &serde_json::Value| -> Vec<(String, bool)> {
+        parse(a)
+            .drift(&parse(b))
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.change, d.requires_review))
+            .collect()
+    };
+    let servers = ("servers or security changed".to_string(), true);
+    assert_eq!(
+        changes(&old, &new),
+        [("added".into(), false), servers.clone()]
+    );
+    assert_eq!(changes(&new, &old), [("removed".into(), true), servers]);
+}

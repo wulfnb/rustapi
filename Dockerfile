@@ -40,7 +40,8 @@ RUN cargo chef cook --locked --release --recipe-path recipe.json
 COPY --from=sources /source ./
 RUN cargo build --locked --release
 
-FROM debian:bookworm-slim AS runtime
+# Debian 12 has Mesa 22, whose software Vulkan driver leaves the window black.
+FROM debian:trixie-slim AS runtime
 COPY docker/runtime-packages.txt /tmp/runtime-packages.txt
 RUN apt-get update && xargs -a /tmp/runtime-packages.txt apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
@@ -68,10 +69,10 @@ LABEL org.opencontainers.image.title="RustAPI" \
       org.opencontainers.image.source="https://github.com/wulfnb/rustapi" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 COPY docker/supervisord.conf /etc/rustapi/supervisord.conf
-COPY docker/start-desktop.sh docker/healthcheck.py docker/check-portal.py /usr/local/bin/
+COPY docker/start-desktop.sh docker/healthcheck.py docker/check-portal.py docker/check-screen.py /usr/local/bin/
 RUN chmod 755 /usr/local/bin/start-desktop.sh
 ENV DISPLAY=:99 HOME=/home/rustapi RUSTAPI_DATA_DIR=/data \
-    XDG_RUNTIME_DIR=/tmp/runtime-rustapi LIBGL_ALWAYS_SOFTWARE=1 XDG_CURRENT_DESKTOP=GNOME
+    XDG_RUNTIME_DIR=/tmp/runtime-rustapi XDG_CURRENT_DESKTOP=GNOME
 USER rustapi
 EXPOSE 6080
 VOLUME ["/data"]

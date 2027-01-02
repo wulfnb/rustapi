@@ -74,19 +74,6 @@ impl HttpMethod {
             HttpMethod::Custom(name) => name.as_str(),
         }
     }
-
-    pub fn color(&self) -> egui::Color32 {
-        match self {
-            HttpMethod::GET => egui::Color32::from_rgb(97, 175, 239), // Blue
-            HttpMethod::POST => egui::Color32::from_rgb(152, 195, 121), // Green
-            HttpMethod::PUT => egui::Color32::from_rgb(229, 192, 123), // Yellow
-            HttpMethod::DELETE => egui::Color32::from_rgb(224, 108, 117), // Red
-            HttpMethod::PATCH => egui::Color32::from_rgb(198, 120, 221), // Purple
-            HttpMethod::HEAD => egui::Color32::from_rgb(86, 182, 194), // Cyan
-            HttpMethod::OPTIONS => egui::Color32::from_rgb(190, 190, 190), // Gray
-            HttpMethod::Custom(_) => egui::Color32::from_rgb(209, 154, 102), // Orange/Bronze
-        }
-    }
 }
 
 impl std::fmt::Display for HttpMethod {

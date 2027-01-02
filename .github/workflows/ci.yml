@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           xargs -a docker/build-packages.txt sudo apt-get install -y --no-install-recommends
-          sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends xvfb libvulkan1 mesa-vulkan-drivers
       - name: Install the repository Rust toolchain
         run: rustup show active-toolchain
       - name: Use OpenSSL 3 for independent signature verification
@@ -98,14 +98,10 @@ jobs:
           python tests/protocol-interop/validate.py target/debug/rustapi "$PWD/tests/protocol-interop"
       - name: Desktop startup (Linux software renderer)
         if: runner.os == 'Linux'
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a python scripts/desktop-smoke.py target/debug/rustapi
       - name: Desktop startup (macOS / Windows)
         if: runner.os != 'Linux'
         shell: bash
-        env:
-          WGPU_BACKEND: dx12
         run: |
           binary=target/debug/rustapi
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
@@ -226,7 +222,6 @@ jobs:
           cargo llvm-cov --locked --all-targets --no-report
       - name: Real native dialogs and desktop lifecycle coverage
         env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
           XDG_CURRENT_DESKTOP: GNOME
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/rustapi-xdg"

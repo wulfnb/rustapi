@@ -33,11 +33,8 @@ pub(super) async fn run(
         } else {
             80
         });
-    let target = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
+    // host_str already puts brackets around an IPv6 address.
+    let target = format!("{host}:{port}");
     let mut command = tokio::process::Command::new(
         std::env::var_os("RUSTAPI_GRPCURL").unwrap_or_else(|| "grpcurl".into()),
     );
