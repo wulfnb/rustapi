@@ -20,6 +20,9 @@ env:
 jobs:
   native:
     name: Native (${{ matrix.os }})
+    # Dependabot PRs run only the light `deps` job; the full suite still runs on
+    # main before every release (cd.yml calls this workflow).
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +115,9 @@ jobs:
   # Docker layer caches: PR copies pushed the repository past the 10 GB limit.
   docker-test:
     name: Docker builder tests
+    # Dependabot PRs run only the light `deps` job; the full suite still runs on
+    # main before every release (cd.yml calls this workflow).
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -131,6 +137,9 @@ jobs:
 
   docker:
     name: Docker browser desktop
+    # Dependabot PRs run only the light `deps` job; the full suite still runs on
+    # main before every release (cd.yml calls this workflow).
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -164,6 +173,9 @@ jobs:
 
   quality:
     name: Workflow, shell, and coverage checks
+    # Dependabot PRs run only the light `deps` job; the full suite still runs on
+    # main before every release (cd.yml calls this workflow).
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -244,10 +256,41 @@ jobs:
           path: coverage/
           if-no-files-found: error
 
+  deps:
+    name: Dependency update checks
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linux native dependencies
+        run: |
+          sudo apt-get update
+          xargs -a docker/build-packages.txt sudo apt-get install -y --no-install-recommends
+      - name: Install the repository Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-ubuntu-24.04
+          save-if: false
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-audit@0.22.2,actionlint@1.7.12
+      - name: Audit crate dependencies for security vulnerabilities
+        run: cargo audit
+      - name: Validate workflows
+        run: actionlint
+      - name: Lints (warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit and loopback integration tests
+        run: cargo test --locked --all-targets
+
   ci-gate:
     name: CI Completion Gate
     if: always()
-    needs: [native, docker-test, docker, quality]
+    needs: [native, docker-test, docker, quality, deps]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify all checks passed
@@ -255,9 +298,11 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "CI Results: $RESULTS"
+          case " $RESULTS " in *" success "*) ;; *) echo "No job ran"; exit 1 ;; esac
           for result in $RESULTS; do
             case "$result" in
-              success) ;;
+              # Skipped: the full jobs on Dependabot PRs, or `deps` everywhere else.
+              success|skipped) ;;
               *) exit 1 ;;
             esac
           done
